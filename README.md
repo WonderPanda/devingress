@@ -1,78 +1,62 @@
 # devingress
 
-Stable HTTPS URLs for every local dev server, across every project and git
-worktree on your machine.
-
-```
-https://web-my-branch.example.dev     -> localhost:10299
-https://api-my-branch.example.dev     -> localhost:10298
-https://web-other-branch.example.dev  -> localhost:11420
-```
-
-One process owns ports 80 and 443. Each checkout carries a `devingress.toml`
-describing the routes it needs and registers them with `devingress up`; they
-disappear when the checkout does. It's a single Go binary with
-[Caddy](https://caddyserver.com) built in: no Docker, no separate proxy to
-configure.
-
-## Why
-
-Running several worktrees of the same app at once means each one needs its own
-ports, its own hostnames, and real TLS (cookies, OAuth redirects, service
-workers and `wss://` all behave differently over plain HTTP). Hand-maintained
-proxy configs drift, and a deleted worktree leaves routes pointing at nothing.
-devingress makes the routes part of the checkout.
-
-## Compared to portless
-
-[portless](https://github.com/vercel-labs/portless) is the better fit when your
-app is a dev server it can launch: `portless run next dev` picks a port, serves
-`https://myapp.localhost`, adds the branch as a subdomain in a linked worktree,
-and drops the route when the process exits. No config and no hooks.
-
-devingress is for stacks where something else starts the services, typically a
-worktree setup hook that allocates ports, writes env files and runs Docker
-Compose. portless reaches those services through static aliases, so the hooks
-end up maintaining the route list by hand:
-
-```sh
-# setup hook: one line per service, branch added by hand
-portless alias "api-$BRANCH"  "$API_PORT"
-portless alias "auth-$BRANCH" "$AUTH_PORT"
-# ...
-
-# teardown hook: the same list again
-portless alias --remove "api-$BRANCH"
-portless alias --remove "auth-$BRANCH"
-# ...
-```
-
-Aliases are never removed automatically, so a worktree deleted without running
-its teardown hook leaves its routes behind. With devingress the services are
-listed once, in a committed `devingress.toml` that reads ports from the env
-file setup already writes, and the hooks shrink to one line. With
-[worktrunk](https://github.com/max-sixty/worktrunk):
+HTTPS for your dev servers, from one file per checkout: on this machine, on
+your other devices, and for coworkers who sign in.
 
 ```toml
-pre-remove = "devingress down"   # optional: routes of deleted checkouts are dropped on the next call
+# devingress.toml, committed with the project
+domain = "localhost"
+env = [".env.local"]          # ports come from the env file your setup already writes
+remote = true                 # also serve these routes to your tailnet
 
-[[pre-start]]
-routes = "devingress up"
+[[route]]
+host = "web-${slug}"          # ${slug}: this checkout's git branch
+to = "${WEB_PORT}"
+public = true                 # also serve this one to the internet, behind sign-in
+
+[[route]]
+host = "api-${slug}"
+to = "${API_PORT}"
 ```
 
-| | portless | devingress |
-|---|---|---|
-| Services it doesn't launch | One `alias` per service in setup, one `--remove` per service in teardown | Listed once in `devingress.toml`; `devingress up` in setup |
-| Cleanup | Launched apps: when the process exits. Aliases: only when removed | When the checkout's directory is gone, on the next `up`/`down` |
-| Ports | Picked from 4000–4999 when the app launches. Fine for traffic through the proxy, but anything that bypasses it (containers calling `host.docker.internal:<port>`, plain-HTTP server-to-server calls) needs the port at setup time, which means pinning `--app-port` per worktree and allocating ports yourself | Allocated once by your setup; env files, Docker Compose and `devingress.toml` all read the same values |
-| Hostnames | `<branch>.<app>.localhost`, so existing names in env files, CORS allowlists, cookie domains and OAuth redirect URIs have to be renamed. `portless get` prints the URL ahead of time for wiring | Any template, e.g. `web-${slug}.example.dev`, so existing names stay as they are. `devingress routes --json` lists the registered URLs |
-| Per-route settings | App name, script and port | Retry while a dev server restarts, per-host HTTP/1.1 pin, raw Caddy for CORS, header and rewrite rules, plain-HTTP path routes for containers |
-| DNS | `*.localhost`, or `/etc/hosts` entries it keeps in sync, which needs root on every route change | A built-in wildcard DNS listener for any domain; `devingress dns setup` needs root once |
-| Runtime | Node.js 24+, installed with npm | One Go binary |
-| Running at boot | `portless service install` | `devingress service install` |
+`devingress up` in a worktree on branch `my-branch` gives it:
 
-Both bind ports 80 and 443, so run one per machine, or move devingress with
-`http_port`/`https_port` in its host config.
+| Reach | URL | Who can open it | Turned on by |
+|---|---|---|---|
+| This machine | `https://web-my-branch.localhost` | you | always |
+| Your devices | `https://web-my-branch.laptop.example.dev` | your phone, tablet and other machines on your [tailnet](https://tailscale.com) | `remote = true`, plus `[remote]` on the machine |
+| Coworkers | `https://web-my-branch.example.dev` | people your [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/) policy lets in, such as anyone with your work email | `public = true` on the route, plus `[public]` on the machine |
+
+`api-my-branch` gets the first two and stays off the internet. Each route has
+real, trusted TLS everywhere it is served, so cookies, OAuth redirects, service
+workers and `wss://` behave as they do in production.
+
+One process, a single Go binary with [Caddy](https://caddyserver.com) built in,
+owns ports 80 and 443 for every project and worktree on the machine. A checkout
+registers its routes with `devingress up`, and they go away with
+`devingress down` or when the checkout's directory is deleted. Remote and public
+mode are set up once per machine. The route file is the same on every machine,
+and a machine without `[remote]` or `[public]` serves its routes locally only.
+
+## What it's for
+
+- **Many worktrees of one stack at once.** A setup hook picks each worktree's
+  ports and writes its env files. `devingress.toml` reads the same values, so
+  every worktree gets its own `web-<branch>`, `api-<branch>` and
+  `auth-<branch>` without a hand-kept proxy config. Containers that call back
+  to the host use plain-HTTP `[[path]]` routes.
+- **Coding agents in parallel worktrees.** Each agent's worktree gets its own
+  URLs, so agents can run and check their branches side by side. The
+  `/devingress:setup` skill writes a project's route file for you.
+- **Testing on your phone.** Open a branch on a phone over the tailnet with a
+  publicly trusted certificate: PWA installs, service workers, camera and
+  location permissions all work.
+- **Showing work in progress.** Mark a route `public = true` and send a
+  coworker the link. They sign in with their work email; the dev server never
+  sees a request that didn't. `devingress down` takes it off the internet.
+- **Apps that are always running.** A route file outside any repo
+  (`devingress up <dir> --file ~/.config/devingress/<app>.toml --name <app>`)
+  keeps a dashboard or internal tool at one stable name on every device.
 
 ## Install
 
@@ -201,6 +185,16 @@ devingress dns setup example.dev   # once: resolve *.example.dev to loopback
 Every `up`/`down` also removes the routes of checkouts that no longer exist, so
 a worktree deleted with `rm -rf` is cleaned up on the next call.
 
+In a worktree manager's hooks, that is one line each. With
+[worktrunk](https://github.com/max-sixty/worktrunk):
+
+```toml
+[[pre-start]]
+routes = "devingress up"         # after the hook that picks ports and writes env files
+
+pre-remove = "devingress down"   # optional: a deleted checkout's routes go on the next call anyway
+```
+
 A tool that adds routes at runtime to a checkout that already registered some
 gives its set a name, so it neither replaces nor removes the checkout's own:
 
@@ -240,7 +234,9 @@ Caddy's own `{placeholder}` syntax passes through untouched.
 `devingress help routefile` prints the full `devingress.toml` reference, and
 `devingress help <command>` each command's flags, files and exit codes.
 
-### Remote mode
+## Remote mode
+
+Your other devices: phones, tablets and other machines on your tailnet.
 
 Other devices on your [tailnet](https://tailscale.com) (a phone testing a PWA's
 manifest and service worker, another laptop) can't reach loopback, and wouldn't
@@ -327,7 +323,9 @@ about it. For Vite, add the suffix to `server.allowedHosts`
 environment. Vite listens only on `[::1]` by default, which is why a bare-port
 `to` means `localhost:<port>`: the dial tries `127.0.0.1` and `::1`.
 
-### Public mode
+## Public mode
+
+Coworkers and anyone else your Access policy lets in, from anywhere.
 
 To show a work-in-progress app to someone who is not on your tailnet, public
 mode serves the routes you mark `public = true` to the internet, at
@@ -382,13 +380,22 @@ One-time setup, on each machine:
            audTag: ["<audience tag>"]
    ```
 
-   Then `cloudflared service install`. devingress never runs `cloudflared`,
+   Each `cloudflared` on a machine needs its own `metrics` port: give
+   devingress's tunnel one no other tunnel uses. Run it as a service:
+   `cloudflared service install` (on Linux it runs a copy of the config from
+   `/etc/cloudflared/`, so edit that one later), or a systemd user unit running
+   `cloudflared tunnel --config <file> run devingress`, which needs no `sudo`.
+   devingress never runs `cloudflared`,
    never reads its config, and never changes the tunnel: routes come and go
    through DNS alone. A dashboard-managed tunnel gets one catch-all public
    hostname instead.
 3. **One Access application** (Zero Trust > Access > Applications, self-hosted)
    for `*.<suffix>`, with your allow policy (for example, your work email
-   domain by one-time PIN). Note its Application Audience (AUD) tag. When the
+   domain by one-time PIN). Note its Application Audience (AUD) tag. If the
+   dashboard doesn't show it, finish the setup with `access_aud = ["pending"]`
+   (serve refuses every public request meanwhile), run `devingress up`, and
+   read it from the sign-in redirect: `curl -sI https://<name>/` answers 302 to
+   a URL whose `kid` parameter is the tag. When the
    suffix is the zone itself, the application also puts sign-in in front of
    every other proxied first-level name in the zone; DNS-only records, such as
    remote mode's `*.machine.example.dev`, are unaffected.
@@ -460,9 +467,6 @@ codex plugin marketplace add git@github.com:WonderPanda/devingress.git
 codex plugin add devingress@devingress
 ```
 
-The repo is private, so Codex uses the SSH URL: its `owner/repo` form clones
-over HTTPS, which needs a git credential helper.
-
 ## How it works
 
 - Each `up`/`down` merges every live checkout's routes into one config and
@@ -496,9 +500,35 @@ dns_listen = "127.0.0.1:15353"       # serve's DNS listener; "" turns it off
 suffix = "machine.example.dev"
 dns_provider = "cloudflare"
 token_file = "~/.config/devingress/cloudflare-token"
+
+[public]                             # optional: see Public mode
+suffix = "example.dev"
+# ...
 ```
 
 `devingress caddyfile` prints the generated Caddy config.
+
+## Compared to portless
+
+[portless](https://github.com/vercel-labs/portless) is the better fit when your
+app is a dev server it can launch: `portless run next dev` picks a port, serves
+`https://myapp.localhost`, adds the branch as a subdomain in a linked worktree,
+and drops the route when the process exits. No config and no hooks.
+
+devingress is for stacks where something else starts the services: a worktree
+setup hook that picks ports, writes env files and runs Docker Compose.
+
+| | portless | devingress |
+|---|---|---|
+| Services it doesn't launch | One `portless alias` per service in setup, and one `--remove` each in teardown | Listed once in `devingress.toml`; `devingress up` in setup |
+| Cleanup | Launched apps: when the process exits. Aliases: only when removed | When the checkout's directory is gone, on the next `up`/`down` |
+| Ports | Picked when the app launches, so anything that bypasses the proxy (containers calling `host.docker.internal:<port>`) needs ports pinned per worktree by hand | Picked once by your setup; env files, Docker Compose and `devingress.toml` read the same values |
+| Hostnames | `<branch>.<app>.localhost`, so names already in env files, CORS allowlists, cookie domains and OAuth redirect URIs change | Any template, such as `web-${slug}.example.dev`, so existing names stay |
+| Other devices | Opt-in LAN mode (`.local` names over mDNS), and sharing through Tailscale, Funnel or ngrok | Your tailnet under your own domain (`remote = true`), and the internet only behind Cloudflare Access sign-in, which devingress checks itself (`public = true`) |
+| Runtime | Node.js 24+, installed with npm | One Go binary |
+
+Both bind ports 80 and 443, so run one per machine, or move devingress with
+`http_port`/`https_port` in its host config.
 
 ## Status
 
