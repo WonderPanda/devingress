@@ -5,6 +5,7 @@ package render
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	_ "github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 
+	"github.com/WonderPanda/devingress/internal/public"
 	"github.com/WonderPanda/devingress/internal/remote"
 	"github.com/WonderPanda/devingress/internal/routefile"
 )
@@ -26,6 +28,7 @@ type Options struct {
 	HTTPPort    int
 	HTTPSPort   int
 	Remote      *Remote // nil: remote mode is off
+	Public      *Public // nil: public mode is off
 }
 
 // Remote is what remote mode renders from: twins of opted-in sites under Suffix, and the one
@@ -34,6 +37,24 @@ type Options struct {
 type Remote struct {
 	Suffix    string
 	TokenFile string
+}
+
+// Public is what public mode renders from: for each public = true site, a plain-HTTP site
+// http://<label>.<Suffix>:<port> bound to Listen's address only, which cloudflared forwards the
+// internet's requests to, and whose first handler refuses any request without a valid Access
+// token of Team for one of AUD.
+type Public struct {
+	Suffix string
+	Listen string // host:port, loopback
+	Team   string
+	AUD    []string
+}
+
+func (o Options) publicSuffix() string {
+	if o.Public == nil {
+		return ""
+	}
+	return o.Public.Suffix
 }
 
 func (o Options) suffix() string {
@@ -47,7 +68,7 @@ func (o Options) suffix() string {
 // path prefix is an error here: Caddy would reject the merged config, and
 // with it every other owner's routes. In remote mode a twin is a host too.
 func Caddyfile(o Options, owners []routefile.Owner) (string, error) {
-	if err := checkConflicts(owners, o.suffix()); err != nil {
+	if err := checkConflicts(owners, o.suffix(), o.publicSuffix()); err != nil {
 		return "", err
 	}
 	var b strings.Builder
@@ -94,12 +115,21 @@ func Caddyfile(o Options, owners []routefile.Owner) (string, error) {
 				writeSite(&b, s, ow.Label(), true)
 			}
 		}
+		for _, s := range ow.Sites {
+			if name, _ := public.Name(ow, s, o.publicSuffix()); name != "" {
+				s.Host = name
+				writePublicSite(&b, s, ow.Label(), *o.Public)
+			}
+		}
 		for _, p := range ow.Paths {
 			paths = append(paths, ownedPath{p, ow.Label()})
 		}
 	}
 	if o.Remote != nil {
 		writeWildcard(&b, *o.Remote)
+	}
+	if o.Public != nil {
+		writePublicListener(&b, *o.Public)
 	}
 	if len(paths) > 0 {
 		// Longest prefix first so a nested prefix is never shadowed.
@@ -139,17 +169,48 @@ func writeSite(b *strings.Builder, s routefile.Site, owner string, twin bool) {
 		}
 		fmt.Fprintf(b, "\ttls%s {\n\t\talpn %s\n\t}\n", issuer, strings.Join(alpn(s.Protocols), " "))
 	}
+	writeBody(b, s, owner)
+	b.WriteString("}\n")
+}
+
+// writeBody writes a site's body: its raw caddy text, or the generated reverse proxy and its
+// plain-text answer to an unreachable upstream.
+func writeBody(b *strings.Builder, s routefile.Site, owner string) {
 	if s.Caddy != "" {
 		b.WriteString(s.Caddy)
 		if !strings.HasSuffix(s.Caddy, "\n") {
 			b.WriteString("\n")
 		}
-	} else {
-		writeProxy(b, "\t", s.Upstream, s.Retry, s.Proxy)
-		b.WriteString("\thandle_errors 502 503 504 {\n")
-		writeUnreachable(b, "\t\t", s.Upstream, s.Host, owner)
-		b.WriteString("\t}\n")
+		return
 	}
+	writeProxy(b, "\t", s.Upstream, s.Retry, s.Proxy)
+	b.WriteString("\thandle_errors 502 503 504 {\n")
+	writeUnreachable(b, "\t\t", s.Upstream, s.Host, owner)
+	b.WriteString("\t}\n")
+}
+
+// writePublicSite writes the public site of s, whose Host is its public name: plain HTTP on the
+// public listener only (Cloudflare's edge terminates TLS, so protocols does not apply), and the
+// Access check before the body, which the directive's registered order runs first even when the
+// body is raw caddy text.
+func writePublicSite(b *strings.Builder, s routefile.Site, owner string, p Public) {
+	host, port, _ := net.SplitHostPort(p.Listen)
+	fmt.Fprintf(b, "http://%s:%s {\n", s.Host, port)
+	fmt.Fprintf(b, "\tbind %s\n", host)
+	fmt.Fprintf(b, "\t%s %s %s\n", public.Directive, p.Team, strings.Join(p.AUD, " "))
+	writeBody(b, s, owner)
+	b.WriteString("}\n")
+}
+
+// writePublicListener writes the public listener's catch-all: a name no public site claims gets a
+// plain-text 404 that names no route.
+func writePublicListener(b *strings.Builder, p Public) {
+	host, port, _ := net.SplitHostPort(p.Listen)
+	fmt.Fprintf(b, "\n# public: the listener cloudflared forwards %s's public names to\n", p.Suffix)
+	fmt.Fprintf(b, "http://:%s {\n", port)
+	fmt.Fprintf(b, "\tbind %s\n", host)
+	b.WriteString("\theader Content-Type \"text/plain; charset=utf-8\"\n")
+	b.WriteString("\trespond \"devingress: no public route is registered for {http.request.host}.\" 404\n")
 	b.WriteString("}\n")
 }
 
@@ -222,8 +283,8 @@ func alpn(protocols []string) []string {
 	return out
 }
 
-func checkConflicts(owners []routefile.Owner, suffix string) error {
-	hosts, prefixes := map[string]string{}, map[string]string{}
+func checkConflicts(owners []routefile.Owner, suffix, publicSuffix string) error {
+	hosts, prefixes, publics := map[string]string{}, map[string]string{}, map[string]string{}
 	claim := func(host string, o routefile.Owner) error {
 		if prev, ok := hosts[host]; ok {
 			return fmt.Errorf("host %s is claimed by both %s and %s", host, prev, o.Label())
@@ -242,6 +303,16 @@ func checkConflicts(owners []routefile.Owner, suffix string) error {
 				if err := claim(twin, o); err != nil {
 					return err
 				}
+			}
+		}
+		// Public names are on their own listener, so they only conflict with each other: a public
+		// name equal to a local host (suffix equal to the route file's domain) is no conflict.
+		for _, s := range o.Sites {
+			if name, _ := public.Name(o, s, publicSuffix); name != "" {
+				if prev, ok := publics[name]; ok {
+					return fmt.Errorf("public name %s is claimed by both %s and %s", name, prev, o.Label())
+				}
+				publics[name] = o.Label()
 			}
 		}
 		for _, p := range o.Paths {

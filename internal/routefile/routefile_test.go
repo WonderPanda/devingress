@@ -1,6 +1,7 @@
 package routefile
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -285,5 +286,50 @@ reverse_proxy localhost:1
 	}
 	if len(o.Paths) != 1 || o.Paths[0].Prefix != "/auth/x" {
 		t.Errorf("paths = %+v", o.Paths)
+	}
+}
+
+// public = true is per [[route]]: only that route is public, and the state JSON of a route
+// without it is what it was before public mode.
+func TestLoadPublic(t *testing.T) {
+	dir := write(t, map[string]string{"devingress.toml": `domain = "example.dev"
+
+[[route]]
+host = "web-${slug}"
+to = "3000"
+public = true
+
+[[route]]
+host = "api-${slug}"
+to = "3001"
+`})
+	o, err := Load(dir, DefaultName, "my-branch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(o.Sites) != 2 || !o.Sites[0].Public || o.Sites[1].Public {
+		t.Fatalf("sites = %+v, want only web public", o.Sites)
+	}
+	pub, _ := json.Marshal(o.Sites[0])
+	priv, _ := json.Marshal(o.Sites[1])
+	if !strings.Contains(string(pub), `"public":true`) || strings.Contains(string(priv), "public") {
+		t.Errorf("state JSON: public site %s, other site %s", pub, priv)
+	}
+}
+
+// An unknown key is ignored, as it was before public mode: a route file written for a newer
+// devingress still registers on an older one.
+func TestLoadIgnoresUnknownKeys(t *testing.T) {
+	dir := write(t, map[string]string{"devingress.toml": `domain = "example.dev"
+bogus = 1
+
+[[route]]
+host = "web"
+to = "3000"
+publik = true
+`})
+	o, err := Load(dir, DefaultName, "s")
+	if err != nil || len(o.Sites) != 1 || o.Sites[0].Public {
+		t.Fatalf("Load = %+v, %v; want the route registered, not public", o, err)
 	}
 }

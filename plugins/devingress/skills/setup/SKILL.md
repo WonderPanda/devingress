@@ -62,8 +62,10 @@ or the root CA is missing, tell the user to run `devingress dns setup <domain>` 
 
    Look up the rest in `devingress help routefile` only when the project needs it: `when` for
    optional services, `protocols` for HTTP/1.1-only hosts, `caddy`/`proxy` for CORS, header and
-   rewrite rules, `[[path]]` for containers that call `host.docker.internal`, and `remote = true`
-   when the user wants the routes on other devices of their tailnet (a phone, another machine).
+   rewrite rules, `[[path]]` for containers that call `host.docker.internal`, `remote = true`
+   when the user wants the routes on other devices of their tailnet (a phone, another machine),
+   and `public = true` on a `[[route]]` only when the user asks to show that route to people on
+   the internet.
 7. **Register and verify**: run `devingress up` from the checkout. It prints every URL it
    registered: check each expected host is there. Then `devingress status`: each URL is marked up
    or down, and down means nothing listens on the upstream yet, so start the dev server. When a
@@ -107,4 +109,12 @@ or the root CA is missing, tell the user to run `devingress dns setup <domain>` 
   run `tailscale serve` or touch the token). Each host must be one DNS label (`web-${slug}`, not
   `web.${slug}`) and `domain` must be set: `up` prints the remote URLs and warns about each host
   that gets none. Dev servers that check `Host` must allow the twin: for Vite,
+  `server.allowedHosts: [".<suffix>"]`.
+- `public = true` on one `[[route]]` serves that route to the internet as `<host>.<suffix>`, only
+  on a machine whose `config.toml` has `[public]` (the user's setup: a Cloudflare Tunnel run by
+  `cloudflared`, an Access application and a token; never run `cloudflared` or touch the token).
+  Only viewers Cloudflare Access lets in get through. Set it per route, never on an API, database
+  console or auth server the user did not ask to publish. Each public host must be one DNS label
+  and `domain` must be set: `up` prints `(public https://<name>)` and warns about each public
+  route that gets none. Dev servers that check `Host` must allow the public name: for Vite,
   `server.allowedHosts: [".<suffix>"]`.

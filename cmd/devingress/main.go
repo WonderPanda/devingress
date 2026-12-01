@@ -16,6 +16,7 @@ import (
 	"github.com/WonderPanda/devingress/internal/config"
 	"github.com/WonderPanda/devingress/internal/ingress"
 	"github.com/WonderPanda/devingress/internal/probe"
+	"github.com/WonderPanda/devingress/internal/public"
 	"github.com/WonderPanda/devingress/internal/remote"
 	"github.com/WonderPanda/devingress/internal/routefile"
 	"github.com/WonderPanda/devingress/internal/state"
@@ -48,7 +49,8 @@ deleted without "down" is pruned by the next up or down.
 
 Files:
   ~/.config/devingress/config.toml          host settings: bind, http_port, https_port, ca_root,
-                                            dns_listen, [remote] (see the README's Remote mode)
+                                            dns_listen, [remote], [public] (see the README's
+                                            Remote mode and Public mode)
   $XDG_STATE_HOME/devingress                registered routes (default ~/.local/state/devingress)
   $XDG_RUNTIME_DIR/devingress/admin.sock    admin socket of the running serve
 `
@@ -271,6 +273,9 @@ admin socket; if not, the routes are saved and apply when serve starts. A reject
 every registered route as it was. Prints each URL it registered. In remote mode (a [remote]
 section in config.toml) and with remote = true in the route file, each site's line also shows
 its remote URL, https://<host>.<suffix>, and a warning names each host that gets none, and why.
+Likewise, each route marked public = true shows its public URL, https://<host>.<suffix> under
+[public]'s suffix, and a warning names each one that gets none (no [public] section in
+config.toml, no domain in the route file, or a host of more than one DNS label), and why.
 See "devingress help routefile" for the route file format.
 
 Exit codes:
@@ -320,9 +325,13 @@ func up(args []string, stdout io.Writer) error {
 	var skipped []string
 	for _, s := range owner.Sites {
 		twin, skip := remote.Name(owner, s.Host, cfg.Suffix())
-		fmt.Fprintf(stdout, "  https://%s -> %s%s\n", s.Host, s.Upstream, remoteNote(twin))
+		name, pubSkip := public.Name(owner, s, cfg.PublicSuffix())
+		fmt.Fprintf(stdout, "  https://%s -> %s%s%s\n", s.Host, s.Upstream, remoteNote(twin), publicNote(name))
 		if skip != "" {
 			skipped = append(skipped, fmt.Sprintf("  warning: %s gets no remote URL: %s\n", s.Host, skip))
+		}
+		if pubSkip != "" {
+			skipped = append(skipped, fmt.Sprintf("  warning: %s gets no public URL: %s\n", s.Host, pubSkip))
 		}
 	}
 	for _, w := range skipped {
@@ -404,6 +413,15 @@ func remoteNote(twin string) string {
 	return "  (remote https://" + twin + ")"
 }
 
+// publicNote is "  (public https://<name>)", or "" for a site without a public name. Cloudflare's
+// edge serves the public name on :443.
+func publicNote(name string) string {
+	if name == "" {
+		return ""
+	}
+	return "  (public https://" + name + ")"
+}
+
 func report(stdout io.Writer, res ingress.Result) {
 	for _, o := range res.Pruned {
 		fmt.Fprintf(stdout, "  pruned %s (directory is gone)\n", o.Label())
@@ -416,7 +434,8 @@ func report(stdout io.Writer, res ingress.Result) {
 const statusHelp = `Print whether serve is running, then each registered owner: its directory, route file, slug
 and URLs. An owner whose directory no longer exists is marked "[gone; pruned on next up/down]".
 For output a program can parse, use "devingress routes --json". In remote mode, a site with a
-remote twin shows its remote URL after the upstream.
+remote twin shows its remote URL after the upstream; in public mode, a public = true site shows
+its public URL.
 
 Each URL line starts with a marker from a TCP dial to its upstream, made now, in parallel, with a
 300ms timeout: up (something accepts connections), down (nothing listens; the URL 502s) or unknown
@@ -476,7 +495,8 @@ func status(args []string, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "\n%s  (%s, slug %s)%s\n", o.Label(), o.File, o.Slug, gone)
 		for _, s := range o.Sites {
 			twin, _ := remote.Name(o, s.Host, cfg.Suffix())
-			fmt.Fprintf(stdout, "  %s  https://%s -> %s%s\n", mark(results[s.Upstream]), s.Host, s.Upstream, remoteNote(twin))
+			name, _ := public.Name(o, s, cfg.PublicSuffix())
+			fmt.Fprintf(stdout, "  %s  https://%s -> %s%s%s\n", mark(results[s.Upstream]), s.Host, s.Upstream, remoteNote(twin), publicNote(name))
 		}
 		for _, p := range o.Paths {
 			fmt.Fprintf(stdout, "  %s  http://<host>%s/* -> %s\n", mark(results[p.Upstream]), p.Prefix, p.Upstream)

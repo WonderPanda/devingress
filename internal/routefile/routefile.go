@@ -32,6 +32,7 @@ type fileRoute struct {
 	Protocols []string `toml:"protocols"`
 	Proxy     string   `toml:"proxy"`
 	Caddy     string   `toml:"caddy"`
+	Public    bool     `toml:"public"`
 }
 
 type filePath struct {
@@ -48,8 +49,9 @@ type Site struct {
 	Upstream  string   `json:"upstream"`
 	Retry     string   `json:"retry,omitempty"`
 	Protocols []string `json:"protocols,omitempty"`
-	Proxy     string   `json:"proxy,omitempty"` // raw directives inside reverse_proxy
-	Caddy     string   `json:"caddy,omitempty"` // raw site body; replaces the generated one
+	Proxy     string   `json:"proxy,omitempty"`  // raw directives inside reverse_proxy
+	Caddy     string   `json:"caddy,omitempty"`  // raw site body; replaces the generated one
+	Public    bool     `json:"public,omitempty"` // public = true: served to the internet on a machine with [public]
 }
 
 // PathRoute is a prefix on the plain-HTTP listener, for containers that call
@@ -135,7 +137,7 @@ func Load(dir, name, slug string) (Owner, error) {
 		if err != nil {
 			return Owner{}, fmt.Errorf("%s (%s): caddy: %w", at, host, err)
 		}
-		o.Sites = append(o.Sites, Site{Host: host, Upstream: up, Retry: fr.Retry, Protocols: fr.Protocols, Proxy: proxy, Caddy: caddy})
+		o.Sites = append(o.Sites, Site{Host: host, Upstream: up, Retry: fr.Retry, Protocols: fr.Protocols, Proxy: proxy, Caddy: caddy, Public: fr.Public})
 	}
 
 	for i, fp := range f.Paths {

@@ -25,12 +25,21 @@ resolves to it; that serve, on loopback and then through the tailnet address, pr
 reports the token active (warn within 30 days of its expiry; the token is never printed); and
 each host of a remote = true route file that gets no remote URL.
 
+In public mode (a [public] section in config.toml) it also checks: that serve's public listener
+accepts TCP; that the Access key set at https://<access_team>.cloudflareaccess.com answers (without
+it every public request gets 403); that the suffix is a zone apex (warn otherwise: Universal SSL
+covers first-level names only); that each public name resolves to Cloudflare; that each public
+URL, requested without cookies, redirects to <access_team>.cloudflareaccess.com or answers 403;
+when cloudflared_metrics is set, that cloudflared's /ready answers 200; and each public = true
+route that gets no public URL.
+
 Flags:
   --json    print a JSON array of {"check","subject","status","message","fix"} instead
 
 Strictly read-only: never writes state or config, never loads config into a running serve, never
 runs sudo, systemctl, launchctl or any other external command, except "tailscale serve status
---json" in remote mode (the CLI on PATH, else inside /Applications/Tailscale.app on macOS).
+--json" in remote mode (the CLI on PATH, else inside /Applications/Tailscale.app on macOS). In
+public mode it makes the HTTP requests above, none carrying the Cloudflare token.
 
 Exit codes:
   0  printed; no check failed (warnings are fine)

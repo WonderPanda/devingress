@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/WonderPanda/devingress/internal/config"
 	"github.com/WonderPanda/devingress/internal/localdns"
+	"github.com/WonderPanda/devingress/internal/public"
 	"github.com/WonderPanda/devingress/internal/remote"
 	"github.com/WonderPanda/devingress/internal/render"
 	"github.com/WonderPanda/devingress/internal/routefile"
@@ -170,9 +172,9 @@ func load(cfgJSON []byte) error {
 	return nil
 }
 
-// Serve runs Caddy with every live owner's routes, the DNS listener when dns_listen is set, and in
-// remote mode the updater that keeps *.<suffix> pointed at the tailnet address, until
-// SIGINT/SIGTERM.
+// Serve runs Caddy with every live owner's routes, the DNS listener when dns_listen is set, in
+// remote mode the updater that keeps *.<suffix> pointed at the tailnet address, and in public mode
+// the reconciler that keeps a CNAME to the tunnel for each public name, until SIGINT/SIGTERM.
 func Serve() error {
 	if Running() {
 		return fmt.Errorf("devingress is already serving on %s", config.AdminSocket())
@@ -221,6 +223,21 @@ func Serve() error {
 			Logf:       func(format string, args ...any) { logger.Printf("remote: "+format, args...) },
 		}
 		go u.Run(ctx)
+	}
+	if cfg.Public != nil {
+		store := state.New(config.StateDir())
+		r := &public.Reconciler{
+			Suffix:      cfg.Public.Suffix,
+			TokenFile:   cfg.Public.TokenFile,
+			TunnelID:    cfg.Public.TunnelID,
+			RecordsFile: filepath.Join(config.StateDir(), public.RecordsFile),
+			Names: func() ([]string, error) {
+				owners, err := store.List()
+				return public.Names(owners, cfg.Public.Suffix), err
+			},
+			Logf: func(format string, args ...any) { logger.Printf("public: "+format, args...) },
+		}
+		go r.Run(ctx)
 	}
 	<-ctx.Done()
 	return caddy.Stop()

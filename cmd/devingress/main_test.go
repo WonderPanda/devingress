@@ -261,6 +261,7 @@ type jsonRoute struct {
 	Slug      string    `json:"slug"`
 	Gone      *bool     `json:"gone"`
 	RemoteURL *string   `json:"remote_url"`
+	PublicURL *string   `json:"public_url"`
 	Caddy     *string   `json:"caddy"`
 	Proxy     *string   `json:"proxy"`
 }

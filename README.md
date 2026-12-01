@@ -327,6 +327,121 @@ about it. For Vite, add the suffix to `server.allowedHosts`
 environment. Vite listens only on `[::1]` by default, which is why a bare-port
 `to` means `localhost:<port>`: the dial tries `127.0.0.1` and `::1`.
 
+### Public mode
+
+To show a work-in-progress app to someone who is not on your tailnet, public
+mode serves the routes you mark `public = true` to the internet, at
+`https://<label>.<suffix>`, through a
+[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/).
+Only people your
+[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/)
+policy lets in can open them. It is off on a machine without a `[public]`
+section in `config.toml`, works on Linux and macOS, and is independent of
+remote mode.
+
+A route opts in on its own `[[route]]` table, so a project's API, database
+console or auth server stays private while its web app is public. Its public
+name replaces `.<domain>` with `.<suffix>`; `[[path]]` routes never get one:
+
+```toml
+domain = "test"
+
+[[route]]
+host = "web-${slug}"   # https://web-my-branch.test on this machine,
+to = "${WEB_PORT}"     # https://web-my-branch.example.dev on the internet
+public = true
+```
+
+Cloudflare's free Universal SSL certificate covers the zone and its
+first-level names, so a host must be one DNS label and the file must set
+`domain`; `up` warns about each public route that gets no public name, and
+why. `up`, `status` and `routes` show `(public https://<name>)`; `routes
+--json` has it as `public_url`. Two checkouts claiming the same public name
+fail the second `up`, as with any host.
+
+One-time setup, on each machine:
+
+1. **A Cloudflare API token** with **DNS:Edit and Zone:Read** on the zone, in
+   a file only you can read, as for remote mode (step 1 above). One file can
+   serve both modes.
+2. **A tunnel for devingress, run by `cloudflared` as a service.** Create it
+   (`cloudflared tunnel create devingress`, or in the Zero Trust dashboard)
+   with one catch-all rule sending every hostname to the public listener,
+   `http://127.0.0.1:8480`. A locally managed tunnel's `config.yml`:
+
+   ```yaml
+   tunnel: 6ff42ae2-765d-4adf-8112-31c55c1551ef
+   credentials-file: /home/me/.cloudflared/6ff42ae2-765d-4adf-8112-31c55c1551ef.json
+   metrics: 127.0.0.1:20241
+   ingress:
+     - service: http://127.0.0.1:8480
+       originRequest:
+         access:            # recommended: cloudflared checks Access too
+           required: true
+           teamName: example
+           audTag: ["<audience tag>"]
+   ```
+
+   Then `cloudflared service install`. devingress never runs `cloudflared`,
+   never reads its config, and never changes the tunnel: routes come and go
+   through DNS alone. A dashboard-managed tunnel gets one catch-all public
+   hostname instead.
+3. **One Access application** (Zero Trust > Access > Applications, self-hosted)
+   for `*.<suffix>`, with your allow policy (for example, your work email
+   domain by one-time PIN). Note its Application Audience (AUD) tag. When the
+   suffix is the zone itself, the application also puts sign-in in front of
+   every other proxied first-level name in the zone; DNS-only records, such as
+   remote mode's `*.machine.example.dev`, are unaffected.
+4. **`config.toml`:**
+
+   ```toml
+   [public]
+   suffix = "example.dev"                                  # public hosts are <label>.<suffix>; the zone itself
+   dns_provider = "cloudflare"                             # the only accepted value
+   token_file = "~/.config/devingress/cloudflare-token"    # may be the same file as [remote]
+   tunnel_id = "6ff42ae2-765d-4adf-8112-31c55c1551ef"      # cloudflared tunnel list
+   access_team = "example"                                 # <team>.cloudflareaccess.com
+   access_aud = ["<audience tag>"]                         # the Access application's AUD tag(s)
+   listen = "127.0.0.1:8480"                               # the default; loopback only
+   cloudflared_metrics = "127.0.0.1:20241"                 # optional: doctor asks cloudflared /ready
+   ```
+5. **Restart serve**, run `devingress up` in a checkout with a `public = true`
+   route, and check everything with `devingress doctor`.
+
+serve then keeps one proxied CNAME, `<label>.<suffix>` →
+`<tunnel_id>.cfargotunnel.com`, for each registered public name: at start,
+within seconds of each `up` or `down`, and every 3 minutes, which re-creates a
+record deleted by hand. It lists each name it creates in
+`$XDG_STATE_HOME/devingress/public-records.json`, and deletes a record only
+when its name is in that list and it still targets this tunnel. It never
+changes or deletes any other record. A name that already has a record serve
+did not create is left alone: one targeting another tunnel or address is
+logged as a conflict, and a hand-made CNAME to this tunnel
+(`cloudflared tunnel route dns`) is used as it is and never deleted (`public:`
+lines of serve's log). API failures are logged once and retried.
+
+**Enforcement fails closed.** serve itself verifies every public request's
+Access token (`Cf-Access-Jwt-Assertion`: an RS256 signature by a key from
+`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, `iss` that team
+domain, `aud` one of `access_aud`, unexpired), before the upstream or a raw
+`caddy` body sees it. A request without a valid token gets 403, including when
+the key set cannot be fetched and none is cached. So a public route is never
+open, whatever the tunnel or Access application says. A name no public route
+claims gets 404.
+
+Public sites are plain HTTP on the loopback listener: Cloudflare's edge
+terminates TLS, so `protocols` does not apply to them. Every public request
+reaches Caddy from `127.0.0.1`; the viewer's address is in the
+`Cf-Connecting-IP` header. Dev servers that check the `Host` header must
+allow the public name: for Vite, `server.allowedHosts: [".example.dev"]`.
+
+A public route stays public while it is registered. `devingress down`,
+pruning a deleted checkout, or removing `public = true` (then `up`) deletes
+its record at the next reconcile. To switch public mode off, run
+`devingress down` for public routes first, then remove `[public]` and restart
+serve: without `[public]` serve has no token to delete records with, so they
+stay until deleted by hand (the names then answer with `cloudflared`'s 502).
+
 ## Coding agents
 
 This repo is also a plugin for Claude Code and Codex. Its `/devingress:setup`

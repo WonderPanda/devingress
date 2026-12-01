@@ -49,6 +49,13 @@ Top-level keys:
   caddy       string, default ""
               Raw Caddyfile site body that replaces the generated reverse_proxy. Cannot be
               combined with proxy or retry.
+  public      boolean, default false
+              Also serve this route to the internet, on a machine whose config.toml has a [public]
+              section (see "Public mode" in the README): https://<host>.<suffix> through the
+              machine's Cloudflare Tunnel, only to people its Cloudflare Access policy lets in.
+              Every request must carry a valid Access token, checked before the upstream or the
+              caddy body sees it. Needs domain set and <host> to be one DNS label; "up" warns
+              about each public route that gets no public URL. Independent of remote.
 
 [[path]]: one prefix on the plain-HTTP listener (http_port), for containers that call the host
 (host.docker.internal) instead of a host name; repeat the table for more.

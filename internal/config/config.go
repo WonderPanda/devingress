@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -25,6 +26,7 @@ type Config struct {
 	CARoot    string   `toml:"ca_root"`
 	DNSListen string   `toml:"dns_listen"` // "" disables serve's DNS listener
 	Remote    *Remote  `toml:"remote"`     // nil: remote mode is off
+	Public    *Public  `toml:"public"`     // nil: public mode is off
 
 	// Warnings are problems Load found that do not stop devingress, for commands to print.
 	Warnings []string `toml:"-"`
@@ -37,6 +39,22 @@ type Remote struct {
 	DNSProvider string `toml:"dns_provider"`
 	TokenFile   string `toml:"token_file"` // absolute once Load returns
 }
+
+// Public is config.toml's [public] section: serve public = true routes to the internet as
+// <label>.<Suffix>, through the Cloudflare Tunnel TunnelID, to viewers Cloudflare Access lets in.
+type Public struct {
+	Suffix             string   `toml:"suffix"`
+	DNSProvider        string   `toml:"dns_provider"`
+	TokenFile          string   `toml:"token_file"` // absolute once Load returns
+	TunnelID           string   `toml:"tunnel_id"`
+	AccessTeam         string   `toml:"access_team"`
+	AccessAUD          []string `toml:"access_aud"`
+	Listen             string   `toml:"listen"`              // the plain-HTTP listener cloudflared forwards to
+	CloudflaredMetrics string   `toml:"cloudflared_metrics"` // "": doctor does not ask cloudflared /ready
+}
+
+// DefaultPublicListen is [public] listen when config.toml does not set it.
+const DefaultPublicListen = "127.0.0.1:8480"
 
 // DefaultDNSListen is dns_listen when config.toml does not set it.
 const DefaultDNSListen = "127.0.0.1:15353"
@@ -84,6 +102,16 @@ func Load() (Config, error) {
 			c.Warnings = append(c.Warnings, w)
 		}
 	}
+	if c.Public != nil {
+		if err := c.Public.check(filepath.Dir(ConfigFile())); err != nil {
+			return c, fmt.Errorf("%s: [public]: %w", ConfigFile(), err)
+		}
+		if c.Remote == nil || c.Remote.TokenFile != c.Public.TokenFile {
+			if w := remote.TokenModeWarning(c.Public.TokenFile); w != "" {
+				c.Warnings = append(c.Warnings, w)
+			}
+		}
+	}
 	if !md.IsDefined("dns_listen") {
 		c.DNSListen = DefaultDNSListen
 	}
@@ -122,6 +150,9 @@ func (c Config) Render() render.Options {
 	if c.Remote != nil {
 		o.Remote = &render.Remote{Suffix: c.Remote.Suffix, TokenFile: c.Remote.TokenFile}
 	}
+	if c.Public != nil {
+		o.Public = &render.Public{Suffix: c.Public.Suffix, Listen: c.Public.Listen, Team: c.Public.AccessTeam, AUD: c.Public.AccessAUD}
+	}
 	return o
 }
 
@@ -133,19 +164,36 @@ func (c Config) Suffix() string {
 	return c.Remote.Suffix
 }
 
-// Redact removes the Cloudflare token from err's message. Caddy's errors can quote it, so
-// every Caddy error devingress shows goes through here.
+// PublicSuffix is [public]'s suffix, or "" when public mode is off.
+func (c Config) PublicSuffix() string {
+	if c.Public == nil {
+		return ""
+	}
+	return c.Public.Suffix
+}
+
+// Redact removes the Cloudflare tokens of [remote] and [public] from err's message. Caddy's
+// errors can quote them, so every Caddy error devingress shows goes through here.
 func (c Config) Redact(err error) error {
-	if err == nil || c.Remote == nil {
+	if err == nil {
 		return err
 	}
-	data, rerr := os.ReadFile(c.Remote.TokenFile)
-	if rerr != nil {
-		return err
+	var files []string
+	if c.Remote != nil {
+		files = append(files, c.Remote.TokenFile)
+	}
+	if c.Public != nil {
+		files = append(files, c.Public.TokenFile)
 	}
 	msg := err.Error()
-	for _, t := range []string{string(data), strings.TrimSpace(string(data))} {
-		msg = remote.Redact(msg, t)
+	for _, f := range files {
+		data, rerr := os.ReadFile(f)
+		if rerr != nil {
+			continue
+		}
+		for _, t := range []string{string(data), strings.TrimSpace(string(data))} {
+			msg = remote.Redact(msg, t)
+		}
 	}
 	if msg == err.Error() {
 		return err
@@ -173,17 +221,8 @@ func (r *Remote) check(dir string) error {
 	default:
 		return fmt.Errorf("dns_provider %q is not supported: the only one is \"cloudflare\"", r.DNSProvider)
 	}
-	if r.TokenFile == "" {
-		return errors.New(`token_file is required: the path of a file holding the Cloudflare API token, e.g. "~/.config/devingress/cloudflare-token"`)
-	}
-	path, err := expandHome(r.TokenFile)
+	path, err := tokenPath(r.TokenFile, dir)
 	if err != nil {
-		return err
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(dir, path)
-	}
-	if path, err = filepath.Abs(path); err != nil {
 		return err
 	}
 	if strings.ContainsAny(path, "{}\"\n") {
@@ -192,6 +231,89 @@ func (r *Remote) check(dir string) error {
 	r.TokenFile = path
 	_, err = remote.ReadToken(path)
 	return err
+}
+
+// tokenPath resolves token_file p: a leading ~ is the home directory, and a relative path is
+// relative to dir, config.toml's directory.
+func tokenPath(p, dir string) (string, error) {
+	if p == "" {
+		return "", errors.New(`token_file is required: the path of a file holding the Cloudflare API token, e.g. "~/.config/devingress/cloudflare-token"`)
+	}
+	path, err := expandHome(p)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	return filepath.Abs(path)
+}
+
+var (
+	uuidRe  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	labelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	audRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+)
+
+// check validates p, fills its defaults and resolves token_file as [remote]'s is resolved. Each
+// error names its key.
+func (p *Public) check(dir string) error {
+	p.Suffix = strings.ToLower(strings.Trim(p.Suffix, "."))
+	switch {
+	case p.Suffix == "":
+		return errors.New(`suffix is required: the Cloudflare zone public names go under, e.g. suffix = "example.dev"`)
+	case !domainRe.MatchString(p.Suffix) || len(p.Suffix) > 253:
+		return fmt.Errorf("suffix %q is not a DNS name of two or more labels", p.Suffix)
+	}
+	switch p.DNSProvider {
+	case "":
+		p.DNSProvider = "cloudflare"
+	case "cloudflare":
+	default:
+		return fmt.Errorf("dns_provider %q is not supported: the only one is \"cloudflare\"", p.DNSProvider)
+	}
+	path, err := tokenPath(p.TokenFile, dir)
+	if err != nil {
+		return err
+	}
+	p.TokenFile = path
+	if _, err := remote.ReadToken(path); err != nil {
+		return fmt.Errorf("token_file: %w", err)
+	}
+	p.TunnelID = strings.ToLower(p.TunnelID)
+	if !uuidRe.MatchString(p.TunnelID) {
+		return fmt.Errorf("tunnel_id %q is not a UUID: give the tunnel's ID, as \"cloudflared tunnel list\" prints it", p.TunnelID)
+	}
+	p.AccessTeam = strings.ToLower(p.AccessTeam)
+	if !labelRe.MatchString(p.AccessTeam) {
+		return fmt.Errorf("access_team %q is not a team name: the <team> of <team>.cloudflareaccess.com", p.AccessTeam)
+	}
+	if len(p.AccessAUD) == 0 {
+		return errors.New("access_aud is empty: give the Application Audience (AUD) tag of the Access application, e.g. access_aud = [\"<tag>\"]")
+	}
+	for _, a := range p.AccessAUD {
+		if !audRe.MatchString(a) {
+			return fmt.Errorf("access_aud %q is not an Application Audience (AUD) tag", a)
+		}
+	}
+	if p.Listen == "" {
+		p.Listen = DefaultPublicListen
+	}
+	host, port, err := net.SplitHostPort(p.Listen)
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() || !validPort(port) {
+		return fmt.Errorf("listen %q is not a loopback address and port, e.g. %q: only cloudflared on this machine may reach it", p.Listen, DefaultPublicListen)
+	}
+	if p.CloudflaredMetrics != "" {
+		if host, port, err := net.SplitHostPort(p.CloudflaredMetrics); err != nil || host == "" || !validPort(port) {
+			return fmt.Errorf("cloudflared_metrics %q is not a host and port, e.g. \"127.0.0.1:20241\"", p.CloudflaredMetrics)
+		}
+	}
+	return nil
+}
+
+func validPort(p string) bool {
+	n, err := strconv.Atoi(p)
+	return err == nil && n > 0 && n < 65536
 }
 
 // expandHome replaces a leading "~" or "~/" with the home directory.
