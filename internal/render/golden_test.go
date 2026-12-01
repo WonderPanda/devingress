@@ -86,3 +86,27 @@ func TestGoldenRemote(t *testing.T) {
 	}
 	golden(t, "remote.Caddyfile", text)
 }
+
+// publicOwners is goldenOwners, whose web and realtime routes set public = true (realtime with a
+// raw caddy body and protocols), plus an owner without public routes and one whose public host
+// needs two labels under the suffix.
+func publicOwners(t *testing.T) []routefile.Owner {
+	return append(goldenOwners(t),
+		routefile.Owner{Dir: "/src/docs", Domain: "example.dev", Sites: []routefile.Site{{Host: "docs.example.dev", Upstream: "localhost:4000"}}},
+		routefile.Owner{Dir: "/src/deep", Domain: "example.dev", Sites: []routefile.Site{{Host: "a.b.example.dev", Upstream: "localhost:4001", Public: true}}},
+	)
+}
+
+func publicOptions() Options {
+	o := goldenOptions()
+	o.Public = &Public{Suffix: "example.dev", Listen: "127.0.0.1:8480", Team: "example", AUD: []string{"aud-tag-1", "aud-tag-2"}}
+	return o
+}
+
+func TestGoldenPublic(t *testing.T) {
+	text, err := Caddyfile(publicOptions(), publicOwners(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "public.Caddyfile", text)
+}

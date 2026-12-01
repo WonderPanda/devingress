@@ -4,11 +4,13 @@ domain = "example.dev"
 host = "web-${slug}"
 to = "10299"
 retry = "5s"
+public = true
 
 [[route]]
 host = "realtime-${slug}"
 to = "10300"
 protocols = ["h1"]
+public = true
 caddy = '''
 header Access-Control-Allow-Origin "{http.request.header.Origin}"
 reverse_proxy ${upstream}
