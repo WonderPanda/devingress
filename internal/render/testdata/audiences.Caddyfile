@@ -1,0 +1,72 @@
+{
+	admin "unix//run/user/1000/devingress/admin.sock"
+	storage file_system "/home/me/.local/share/devingress/caddy"
+	local_certs
+	skip_install_trust
+	http_port 80
+	https_port 443
+	default_bind 127.0.0.1 172.17.0.1
+	servers {
+		protocols h1 h2
+	}
+	pki {
+		ca local {
+			root {
+				cert "/home/me/.local/share/mkcert/rootCA.pem"
+				key "/home/me/.local/share/mkcert/rootCA-key.pem"
+			}
+			intermediate {
+				cert "/home/me/.local/share/mkcert/rootCA.pem"
+				key "/home/me/.local/share/mkcert/rootCA-key.pem"
+			}
+		}
+	}
+}
+
+# owner: /src/app
+web-my-branch.test {
+	reverse_proxy localhost:3000
+	handle_errors 502 503 504 {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "devingress: nothing answered at localhost:3000 for web-my-branch.test (owner /src/app). Start its dev server, or run \"devingress status\"." {err.status_code}
+	}
+}
+me-my-branch.test {
+	reverse_proxy localhost:3001
+	handle_errors 502 503 504 {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "devingress: nothing answered at localhost:3001 for me-my-branch.test (owner /src/app). Start its dev server, or run \"devingress status\"." {err.status_code}
+	}
+}
+old-my-branch.test {
+	reverse_proxy localhost:3002
+	handle_errors 502 503 504 {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "devingress: nothing answered at localhost:3002 for old-my-branch.test (owner /src/app). Start its dev server, or run \"devingress status\"." {err.status_code}
+	}
+}
+http://web-my-branch.example.dev:8480 {
+	bind 127.0.0.1
+	devingress_access example aud-tag-1 aud-tag-2
+	reverse_proxy localhost:3000
+	handle_errors 502 503 504 {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "devingress: nothing answered at localhost:3000 for web-my-branch.example.dev (owner /src/app). Start its dev server, or run \"devingress status\"." {err.status_code}
+	}
+}
+http://me-my-branch.example.dev:8480 {
+	bind 127.0.0.1
+	devingress_access example aud-tag-3
+	reverse_proxy localhost:3001
+	handle_errors 502 503 504 {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "devingress: nothing answered at localhost:3001 for me-my-branch.example.dev (owner /src/app). Start its dev server, or run \"devingress status\"." {err.status_code}
+	}
+}
+
+# public: the listener cloudflared forwards example.dev's public names to
+http://:8480 {
+	bind 127.0.0.1
+	header Content-Type "text/plain; charset=utf-8"
+	respond "devingress: no public route is registered for {http.request.host}." 404
+}

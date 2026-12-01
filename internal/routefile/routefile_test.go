@@ -317,6 +317,65 @@ to = "3001"
 	}
 }
 
+// public takes true, false or an audience name; a name makes the site public to that audience.
+func TestLoadPublicAudience(t *testing.T) {
+	for _, c := range []struct {
+		value    string
+		public   bool
+		audience string
+		err      string
+	}{
+		{"true", true, "", ""},
+		{"false", false, "", ""},
+		{`"personal"`, true, "personal", ""},
+		{`"work-2"`, true, "work-2", ""},
+		{`""`, false, "", `route[0] (web.example.dev): public: "" is not an audience name`},
+		{`"bad name"`, false, "", `route[0] (web.example.dev): public: "bad name" is not an audience name`},
+		{`"Personal"`, false, "", `route[0] (web.example.dev): public: "Personal" is not an audience name`},
+		{"3", false, "", "route[0] (web.example.dev): public: must be true, false or the name of an audience in config.toml's [public.audiences], not 3"},
+		{`["personal"]`, false, "", "route[0] (web.example.dev): public: must be true, false or the name of an audience"},
+	} {
+		dir := write(t, map[string]string{"devingress.toml": "domain = \"example.dev\"\n\n[[route]]\nhost = \"web\"\nto = \"3000\"\npublic = " + c.value + "\n"})
+		o, err := Load(dir, DefaultName, "s")
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("public = %s: err = %v, want one containing %q", c.value, err, c.err)
+			}
+			continue
+		}
+		if err != nil || len(o.Sites) != 1 || o.Sites[0].Public != c.public || o.Sites[0].Audience != c.audience {
+			t.Errorf("public = %s: Load = %+v, %v; want public %v, audience %q", c.value, o.Sites, err, c.public, c.audience)
+		}
+	}
+}
+
+// A route turned off by when is not checked: its public value cannot fail the file.
+func TestLoadPublicAudienceWhenOff(t *testing.T) {
+	dir := write(t, map[string]string{"devingress.toml": "[[route]]\nhost = \"web\"\nto = \"3000\"\nwhen = \"${OFF:-}\"\npublic = 3\n"})
+	if o, err := Load(dir, DefaultName, "s"); err != nil || len(o.Sites) != 0 {
+		t.Errorf("Load = %+v, %v", o, err)
+	}
+}
+
+// State files hold sites as JSON. One written before audiences ("public": true, no "audience")
+// loads as a public = true site, and a named audience round-trips.
+func TestSiteJSON(t *testing.T) {
+	var old Site
+	if err := json.Unmarshal([]byte(`{"host":"web.example.dev","upstream":"localhost:3000","public":true}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if !old.Public || old.Audience != "" {
+		t.Errorf("state written before audiences: %+v", old)
+	}
+	b, _ := json.Marshal(Site{Host: "me.example.dev", Upstream: "localhost:3000", Public: true, Audience: "personal"})
+	if want := `{"host":"me.example.dev","upstream":"localhost:3000","public":true,"audience":"personal"}`; string(b) != want {
+		t.Errorf("JSON = %s, want %s", b, want)
+	}
+	if b, _ := json.Marshal(Site{Host: "web.example.dev", Upstream: "localhost:3000", Public: true}); strings.Contains(string(b), "audience") {
+		t.Errorf("public = true site JSON names an audience: %s", b)
+	}
+}
+
 // An unknown key is ignored, as it was before public mode: a route file written for a newer
 // devingress still registers on an older one.
 func TestLoadIgnoresUnknownKeys(t *testing.T) {

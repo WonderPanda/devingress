@@ -275,12 +275,16 @@ section in config.toml) and with remote = true in the route file, each site's li
 its remote URL, https://<host>.<suffix>, and a warning names each host that gets none, and why.
 Likewise, each route marked public = true shows its public URL, https://<host>.<suffix> under
 [public]'s suffix, and a warning names each one that gets none (no [public] section in
-config.toml, no domain in the route file, or a host of more than one DNS label), and why.
+config.toml, no domain in the route file, or a host of more than one DNS label), and why. A
+route marked public = "<audience>" also shows its audience. With [public], up fails without
+registering anything when such a route names an audience config.toml's [public.audiences] does
+not define, naming the host and the audience.
 See "devingress help routefile" for the route file format.
 
 Exit codes:
   0  registered, whether or not serve is running
-  1  error: invalid route file, a host or prefix another checkout claims, or Caddy rejected it
+  1  error: invalid route file, a host or prefix another checkout claims, a public audience
+     config.toml does not define, or Caddy rejected it
   2  bad flag or argument
 
 Examples:
@@ -311,6 +315,9 @@ func up(args []string, stdout io.Writer) error {
 		return err
 	}
 	owner.Name = *name
+	if err := checkAudiences(owner, cfg); err != nil {
+		return err
+	}
 	res, err := ingress.Reconcile(func(owners []routefile.Owner) []routefile.Owner {
 		owners = slices.DeleteFunc(owners, func(o routefile.Owner) bool { return o.Dir == dir && o.Name == *name })
 		return append(owners, owner)
@@ -325,8 +332,8 @@ func up(args []string, stdout io.Writer) error {
 	var skipped []string
 	for _, s := range owner.Sites {
 		twin, skip := remote.Name(owner, s.Host, cfg.Suffix())
-		name, pubSkip := public.Name(owner, s, cfg.PublicSuffix())
-		fmt.Fprintf(stdout, "  https://%s -> %s%s%s\n", s.Host, s.Upstream, remoteNote(twin), publicNote(name))
+		name, pubSkip := public.Name(owner, s, cfg.PublicSuffix(), cfg.PublicAudiences())
+		fmt.Fprintf(stdout, "  https://%s -> %s%s%s\n", s.Host, s.Upstream, remoteNote(twin), publicNote(name, s.Audience))
 		if skip != "" {
 			skipped = append(skipped, fmt.Sprintf("  warning: %s gets no remote URL: %s\n", s.Host, skip))
 		}
@@ -404,6 +411,22 @@ func down(args []string, stdout io.Writer) error {
 	return nil
 }
 
+// checkAudiences fails when a route of owner names an audience config.toml's [public.audiences]
+// does not define, so up registers nothing that would never be published. Without [public] there
+// is nothing to check against: up warns that such a route gets no public URL, as for public = true.
+func checkAudiences(owner routefile.Owner, cfg config.Config) error {
+	if cfg.Public == nil {
+		return nil
+	}
+	for _, s := range owner.Sites {
+		if _, ok := public.AUD(s, nil, cfg.Public.Audiences); s.Public && !ok {
+			return fmt.Errorf("route %s: public = %q names an audience %s does not define: define it under [public.audiences], or change the route's public value in %s",
+				s.Host, s.Audience, config.ConfigFile(), owner.File)
+		}
+	}
+	return nil
+}
+
 // remoteNote is "  (remote https://<twin>)", or "" for a site without a twin. Tailscale forwards
 // the tailnet's :443, so the remote URL never carries a port.
 func remoteNote(twin string) string {
@@ -413,11 +436,14 @@ func remoteNote(twin string) string {
 	return "  (remote https://" + twin + ")"
 }
 
-// publicNote is "  (public https://<name>)", or "" for a site without a public name. Cloudflare's
-// edge serves the public name on :443.
-func publicNote(name string) string {
-	if name == "" {
+// publicNote is "  (public https://<name>)", with ", audience <audience>" for a site that names
+// one, or "" for a site without a public name. Cloudflare's edge serves the public name on :443.
+func publicNote(name, audience string) string {
+	switch {
+	case name == "":
 		return ""
+	case audience != "":
+		return "  (public https://" + name + ", audience " + audience + ")"
 	}
 	return "  (public https://" + name + ")"
 }
@@ -495,8 +521,8 @@ func status(args []string, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "\n%s  (%s, slug %s)%s\n", o.Label(), o.File, o.Slug, gone)
 		for _, s := range o.Sites {
 			twin, _ := remote.Name(o, s.Host, cfg.Suffix())
-			name, _ := public.Name(o, s, cfg.PublicSuffix())
-			fmt.Fprintf(stdout, "  %s  https://%s -> %s%s%s\n", mark(results[s.Upstream]), s.Host, s.Upstream, remoteNote(twin), publicNote(name))
+			name, _ := public.Name(o, s, cfg.PublicSuffix(), cfg.PublicAudiences())
+			fmt.Fprintf(stdout, "  %s  https://%s -> %s%s%s\n", mark(results[s.Upstream]), s.Host, s.Upstream, remoteNote(twin), publicNote(name, s.Audience))
 		}
 		for _, p := range o.Paths {
 			fmt.Fprintf(stdout, "  %s  http://<host>%s/* -> %s\n", mark(results[p.Upstream]), p.Prefix, p.Upstream)

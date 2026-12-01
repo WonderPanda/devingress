@@ -143,7 +143,7 @@ func routes(args []string, stdout io.Writer) error {
 			if twin, _ := remote.Name(o, s.Host, cfg.Suffix()); twin != "" {
 				remoteURL = "https://" + twin
 			}
-			if name, _ := public.Name(o, s, cfg.PublicSuffix()); name != "" {
+			if name, _ := public.Name(o, s, cfg.PublicSuffix(), cfg.PublicAudiences()); name != "" {
 				publicURL = "https://" + name
 			}
 			g.sites = append(g.sites, siteRoute{Kind: "site", URL: siteURL(s.Host, cfg.HTTPSPort), Host: s.Host, Upstream: s.Upstream,

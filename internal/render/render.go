@@ -39,15 +39,17 @@ type Remote struct {
 	TokenFile string
 }
 
-// Public is what public mode renders from: for each public = true site, a plain-HTTP site
+// Public is what public mode renders from: for each public site, a plain-HTTP site
 // http://<label>.<Suffix>:<port> bound to Listen's address only, which cloudflared forwards the
 // internet's requests to, and whose first handler refuses any request without a valid Access
-// token of Team for one of AUD.
+// token of Team for one of the site's AUD tags: AUD for a public = true site, Audiences[name]
+// for a public = "<name>" one.
 type Public struct {
-	Suffix string
-	Listen string // host:port, loopback
-	Team   string
-	AUD    []string
+	Suffix    string
+	Listen    string // host:port, loopback
+	Team      string
+	AUD       []string
+	Audiences map[string][]string
 }
 
 func (o Options) publicSuffix() string {
@@ -55,6 +57,13 @@ func (o Options) publicSuffix() string {
 		return ""
 	}
 	return o.Public.Suffix
+}
+
+func (o Options) audiences() map[string][]string {
+	if o.Public == nil {
+		return nil
+	}
+	return o.Public.Audiences
 }
 
 func (o Options) suffix() string {
@@ -68,7 +77,7 @@ func (o Options) suffix() string {
 // path prefix is an error here: Caddy would reject the merged config, and
 // with it every other owner's routes. In remote mode a twin is a host too.
 func Caddyfile(o Options, owners []routefile.Owner) (string, error) {
-	if err := checkConflicts(owners, o.suffix(), o.publicSuffix()); err != nil {
+	if err := checkConflicts(owners, o.suffix(), o.publicSuffix(), o.audiences()); err != nil {
 		return "", err
 	}
 	var b strings.Builder
@@ -116,7 +125,7 @@ func Caddyfile(o Options, owners []routefile.Owner) (string, error) {
 			}
 		}
 		for _, s := range ow.Sites {
-			if name, _ := public.Name(ow, s, o.publicSuffix()); name != "" {
+			if name, _ := public.Name(ow, s, o.publicSuffix(), o.audiences()); name != "" {
 				s.Host = name
 				writePublicSite(&b, s, ow.Label(), *o.Public)
 			}
@@ -191,13 +200,14 @@ func writeBody(b *strings.Builder, s routefile.Site, owner string) {
 
 // writePublicSite writes the public site of s, whose Host is its public name: plain HTTP on the
 // public listener only (Cloudflare's edge terminates TLS, so protocols does not apply), and the
-// Access check before the body, which the directive's registered order runs first even when the
-// body is raw caddy text.
+// Access check for s's audience before the body, which the directive's registered order runs
+// first even when the body is raw caddy text.
 func writePublicSite(b *strings.Builder, s routefile.Site, owner string, p Public) {
 	host, port, _ := net.SplitHostPort(p.Listen)
+	aud, _ := public.AUD(s, p.AUD, p.Audiences)
 	fmt.Fprintf(b, "http://%s:%s {\n", s.Host, port)
 	fmt.Fprintf(b, "\tbind %s\n", host)
-	fmt.Fprintf(b, "\t%s %s %s\n", public.Directive, p.Team, strings.Join(p.AUD, " "))
+	fmt.Fprintf(b, "\t%s %s %s\n", public.Directive, p.Team, strings.Join(aud, " "))
 	writeBody(b, s, owner)
 	b.WriteString("}\n")
 }
@@ -283,7 +293,7 @@ func alpn(protocols []string) []string {
 	return out
 }
 
-func checkConflicts(owners []routefile.Owner, suffix, publicSuffix string) error {
+func checkConflicts(owners []routefile.Owner, suffix, publicSuffix string, audiences map[string][]string) error {
 	hosts, prefixes, publics := map[string]string{}, map[string]string{}, map[string]string{}
 	claim := func(host string, o routefile.Owner) error {
 		if prev, ok := hosts[host]; ok {
@@ -308,7 +318,7 @@ func checkConflicts(owners []routefile.Owner, suffix, publicSuffix string) error
 		// Public names are on their own listener, so they only conflict with each other: a public
 		// name equal to a local host (suffix equal to the route file's domain) is no conflict.
 		for _, s := range o.Sites {
-			if name, _ := public.Name(o, s, publicSuffix); name != "" {
+			if name, _ := public.Name(o, s, publicSuffix, audiences); name != "" {
 				if prev, ok := publics[name]; ok {
 					return fmt.Errorf("public name %s is claimed by both %s and %s", name, prev, o.Label())
 				}

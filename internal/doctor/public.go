@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -40,32 +41,44 @@ func isCloudflare(ip net.IP) bool {
 }
 
 // checkPublic is every public-mode check: the public listener, the Access key set, the suffix
-// being a zone apex, then per public name its DNS and that it asks for sign-in, cloudflared's
-// readiness when cloudflared_metrics is set, and the public = true hosts that get no public name.
+// being a zone apex, one line per Access audience, then per public name its DNS and that it asks
+// for sign-in, cloudflared's readiness when cloudflared_metrics is set, and the public hosts that
+// get no public name.
 func checkPublic(deps Deps, cfg config.Config, owners []routefile.Owner) []Check {
 	p := cfg.Public
 	routed := routedDomains(deps)
 	out := []Check{checkPublicListener(deps, p.Listen), checkAccessKeys(deps, p.AccessTeam), checkApex(deps, p.Suffix, routed)}
+	var sites []Check
+	users := map[string][]string{} // audience ("" for access_aud) -> the public names it lets in
 	for _, o := range owners {
 		if _, err := os.Stat(o.Dir); err != nil {
 			continue // covered by the owners check
 		}
 		for _, s := range o.Sites {
-			name, skip := public.Name(o, s, p.Suffix)
-			if skip != "" {
-				out = append(out, Check{Check: "public", Subject: s.Host, Status: Warn, Message: "no public URL: " + skip,
+			name, skip := public.Name(o, s, p.Suffix, p.Audiences)
+			if _, ok := public.AUD(s, nil, p.Audiences); s.Public && !ok {
+				sites = append(sites, Check{Check: "public", Subject: s.Host, Status: Fail, Message: "no public URL: " + skip,
+					Fix: "define it under [public.audiences] in config.toml, or change the route's public value in " + o.File + " of " + o.Label()})
+			} else if skip != "" {
+				sites = append(sites, Check{Check: "public", Subject: s.Host, Status: Warn, Message: "no public URL: " + skip,
 					Fix: "in " + o.File + " of " + o.Label() + ", set domain and give the route a one-label host (e.g. web-${slug}), then devingress up"})
 			}
 			if name == "" {
 				continue
 			}
+			users[s.Audience] = append(users[s.Audience], name)
 			dns := checkPublicDNS(deps, name, routed)
-			out = append(out, dns)
+			sites = append(sites, dns)
 			if dns.Status == OK {
-				out = append(out, checkSignIn(deps, name, p.AccessTeam))
+				sites = append(sites, checkSignIn(deps, name, p.AccessTeam, s.Audience))
 			}
 		}
 	}
+	out = append(out, checkAudience("access_aud", "access_aud (default Access audience)", p.AccessAUD, users[""]))
+	for _, a := range slices.Sorted(maps.Keys(p.Audiences)) {
+		out = append(out, checkAudience("audiences."+a, a+" (Access audience)", p.Audiences[a], users[a]))
+	}
+	out = append(out, sites...)
 	if p.CloudflaredMetrics != "" {
 		out = append(out, checkCloudflared(deps, p.CloudflaredMetrics))
 	}
@@ -154,13 +167,30 @@ func checkPublicDNS(deps Deps, name string, routed map[string]string) Check {
 		Message: fmt.Sprintf("%s resolves to %v, not Cloudflare's proxy", name, ips), Fix: fix}
 }
 
+// checkAudience reports one Access audience: key, its config.toml key, holds aud and lets in the
+// public names names.
+func checkAudience(key, subject string, aud, names []string) Check {
+	msg := fmt.Sprintf("%s holds %d AUD tag(s); ", key, len(aud))
+	if len(names) == 0 {
+		msg += "no public route uses it"
+	} else {
+		msg += "used by " + strings.Join(names, ", ")
+	}
+	return Check{Check: "access", Subject: subject, Status: OK, Message: msg}
+}
+
 // checkSignIn requests https://<name>/ without cookies, as a stranger would. Access must answer
-// with a redirect to the team's sign-in page, or 403.
-func checkSignIn(deps Deps, name, team string) Check {
+// with a redirect to the team's sign-in page, or 403. audience is the site's [public.audiences]
+// name, "" for access_aud.
+func checkSignIn(deps Deps, name, team, audience string) Check {
 	subject := "https://" + name
 	login := strings.TrimPrefix(public.TeamURL(team), "https://")
 	fix := "add a Cloudflare Access application for *." + strings.SplitN(name, ".", 2)[1] +
 		" (Zero Trust > Access > Applications) with your allow policy, and its AUD tag to access_aud"
+	if audience != "" {
+		fix = "add a Cloudflare Access application for " + name + " (Zero Trust > Access > Applications) with the allow policy of audience " +
+			audience + ", and its AUD tag to " + audience + " under [public.audiences]"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subject+"/", nil)

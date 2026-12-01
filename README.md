@@ -377,7 +377,7 @@ One-time setup, on each machine:
          access:            # recommended: cloudflared checks Access too
            required: true
            teamName: example
-           audTag: ["<audience tag>"]
+           audTag: ["<audience tag>"]   # every audience's tags (see Audiences below)
    ```
 
    Each `cloudflared` on a machine needs its own `metrics` port: give
@@ -411,6 +411,9 @@ One-time setup, on each machine:
    access_aud = ["<audience tag>"]                         # the Access application's AUD tag(s)
    listen = "127.0.0.1:8480"                               # the default; loopback only
    cloudflared_metrics = "127.0.0.1:20241"                 # optional: doctor asks cloudflared /ready
+
+   [public.audiences]                                      # optional: see Audiences below; after every [public] key
+   personal = ["<tag>"]
    ```
 5. **Restart serve**, run `devingress up` in a checkout with a `public = true`
    route, and check everything with `devingress doctor`.
@@ -430,7 +433,7 @@ lines of serve's log). API failures are logged once and retried.
 **Enforcement fails closed.** serve itself verifies every public request's
 Access token (`Cf-Access-Jwt-Assertion`: an RS256 signature by a key from
 `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, `iss` that team
-domain, `aud` one of `access_aud`, unexpired), before the upstream or a raw
+domain, `aud` one of the route's audience's tags, unexpired), before the upstream or a raw
 `caddy` body sees it. A request without a valid token gets 403, including when
 the key set cannot be fetched and none is cached. So a public route is never
 open, whatever the tunnel or Access application says. A name no public route
@@ -448,6 +451,62 @@ its record at the next reconcile. To switch public mode off, run
 `devingress down` for public routes first, then remove `[public]` and restart
 serve: without `[public]` serve has no token to delete records with, so they
 stay until deleted by hand (the names then answer with `cloudflared`'s 502).
+
+### Audiences
+
+By default every public route lets in the same viewers: anyone with a token
+for `access_aud`. To limit a route to a narrower group (only you, say, while
+coworkers see the rest), name an audience in `config.toml` and set the route's
+`public` to its name:
+
+```toml
+[public]
+suffix = "example.dev"
+# ...
+access_aud = ["<tag>"]          # public = true
+
+[public.audiences]              # must come after every [public] key
+personal = ["<tag>"]            # public = "personal"
+work = ["<tag>", "<tag>"]       # public = "work"
+```
+
+```toml
+[[route]]
+host = "admin-${slug}"
+to = "3001"
+public = "personal"
+```
+
+`public = true` is `access_aud`, as before; `public = "<name>"` is that
+audience's AUD tags. serve answers 403 to a token for any other audience, so
+a coworker signed in for `access_aud` cannot open a `personal` route. A route
+naming an audience this machine's `config.toml` does not define fails `up`
+(nothing is registered), and one registered before its audience was removed
+gets no public site and no DNS record. `devingress doctor` lists each audience
+with the public names that use it. Restart serve after changing
+`[public.audiences]`: serve's Caddy config follows `config.toml` only at the next
+`up` or `down`, and its DNS records only when serve starts. Until then a new
+audience's routes get no DNS record, and a removed audience's routes keep
+serving its old tags (after the next `up` or `down`, they answer 404).
+
+A TOML key after the `[public.audiences]` header belongs to that table, so put
+it after every other `[public]` key.
+
+serve's check narrows who gets in; it cannot widen it. Cloudflare's edge still
+needs an Access application covering each hostname, and lets in whoever that
+application's policy allows before serve sees the request. Give each audience
+its own application: for example, one per `personal` hostname, whose policy
+allows only you (an application for an exact hostname is more specific than
+the `*.<suffix>` one, so Cloudflare applies it), and its AUD tag in
+`personal`. A nested wildcard application such as `*.me.example.dev` would need
+Advanced Certificate Manager, since Universal SSL covers first-level names
+only. The tunnel's `originRequest.access.audTag` must list every audience's
+tags, or be dropped: otherwise `cloudflared` rejects the other audiences'
+requests before serve sees them.
+
+`config.toml` can be shared across machines from a template (chezmoi, for
+example): `[public.audiences]` the same everywhere, `tunnel_id`, `listen` and
+`cloudflared_metrics` per machine.
 
 ## Coding agents
 

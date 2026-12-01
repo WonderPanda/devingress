@@ -29,6 +29,9 @@ const (
 	pubSuffix = "example.dev"
 	pubTunnel = "6ff42ae2-765d-4adf-8112-31c55c1551ef"
 	pubAUD    = "aud-e2e"
+	// The [public.audiences] tags of audiences work and personal.
+	workAUD     = "aud-e2e-work"
+	personalAUD = "aud-e2e-personal"
 	// pubToken matches the Cloudflare token format check; it is no real token.
 	pubToken = "cfut_" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN"
 )
@@ -88,6 +91,16 @@ public = true
 [[route]]
 host = "private-${slug}"
 to = %[2]q
+
+[[route]]
+host = "work-${slug}"
+to = %[2]q
+public = "work"
+
+[[route]]
+host = "me-${slug}"
+to = %[2]q
+public = "personal"
 `, domain, upPort, deadPort))
 	out := up(t, in, dir)
 	if !strings.Contains(out, "  https://web-pub."+domain+" -> localhost:"+upPort+"  (public https://web-pub."+pubSuffix+")\n") {
@@ -104,6 +117,8 @@ to = %[2]q
 		t.Fatal(err)
 	}
 	good := sign(t, key, valid)
+	work := sign(t, key, with(func(c *jwt.Claims) { c.Audience = jwt.Audience{workAUD} }))
+	personal := sign(t, key, with(func(c *jwt.Claims) { c.Audience = jwt.Audience{personalAUD} }))
 
 	// The listener comes up with the reload; wait for the route to answer.
 	if err := poll(30*time.Second, func() error {
@@ -132,6 +147,14 @@ to = %[2]q
 		{"unknown host", "nope." + pubSuffix, good, 404, "no public route is registered for nope." + pubSuffix},
 		{"non-public route", "private-pub." + pubSuffix, good, 404, "no public route is registered"},
 		{"stopped upstream", "dead-pub." + pubSuffix, good, 502, fmt.Sprintf("nothing answered at localhost:%d for dead-pub.%s", deadPort, pubSuffix)},
+		// Each route lets in its own audience only.
+		{"work token, work route", "work-pub." + pubSuffix, work, 200, hello},
+		{"work token, personal route", "me-pub." + pubSuffix, work, 403, "sign-in"},
+		{"personal token, personal route", "me-pub." + pubSuffix, personal, 200, hello},
+		{"personal token, work route", "work-pub." + pubSuffix, personal, 403, "sign-in"},
+		{"personal token, public = true route", "web-pub." + pubSuffix, personal, 403, "sign-in"},
+		{"access_aud token, personal route", "me-pub." + pubSuffix, good, 403, "sign-in"},
+		{"no token, personal route", "me-pub." + pubSuffix, "", 403, "needs a Cloudflare Access sign-in"},
 	} {
 		before := hits.Load()
 		status, header, body, err := get(listen, c.host, c.token)
@@ -139,6 +162,7 @@ to = %[2]q
 			t.Errorf("%s: %v", c.name, err)
 			continue
 		}
+		t.Logf("%-36s %-28s %d", c.name, c.host, status)
 		if status != c.status || !strings.Contains(body, c.body) {
 			t.Errorf("%s: got %d %q, want %d with %q", c.name, status, body, c.status, c.body)
 		}
@@ -149,7 +173,7 @@ to = %[2]q
 			if header.Get("X-Raw-Body") != "" {
 				t.Errorf("%s: the raw caddy body ran before the Access check", c.name)
 			}
-			for _, other := range []string{"web-pub", "raw-pub", "dead-pub", "private-pub", dir} {
+			for _, other := range []string{"web-pub", "raw-pub", "dead-pub", "private-pub", "work-pub", "me-pub", dir} {
 				if strings.Contains(body, other) && !strings.Contains(c.host, other) {
 					t.Errorf("%s: body names %s: %q", c.name, other, body)
 				}
@@ -161,7 +185,7 @@ to = %[2]q
 	}
 
 	// serve keeps a proxied CNAME to the tunnel for each public name, and deletes them on down.
-	wantPOST := []string{"POST dead-pub.example.dev", "POST raw-pub.example.dev", "POST web-pub.example.dev"}
+	wantPOST := []string{"POST dead-pub.example.dev", "POST raw-pub.example.dev", "POST web-pub.example.dev", "POST work-pub.example.dev", "POST me-pub.example.dev"}
 	if err := poll(30*time.Second, func() error { return api.has(wantPOST...) }); err != nil {
 		t.Errorf("CNAMEs: %v\n%s", err, in.log.String())
 	}
@@ -169,7 +193,7 @@ to = %[2]q
 		t.Fatalf("down: %v\n%s", err, out)
 	}
 	if err := poll(30*time.Second, func() error {
-		return api.has("DELETE dead-pub.example.dev", "DELETE raw-pub.example.dev", "DELETE web-pub.example.dev")
+		return api.has("DELETE dead-pub.example.dev", "DELETE raw-pub.example.dev", "DELETE web-pub.example.dev", "DELETE work-pub.example.dev", "DELETE me-pub.example.dev")
 	}); err != nil {
 		t.Errorf("after down: %v\n%s", err, in.log.String())
 	}
@@ -236,8 +260,9 @@ func startPublic(t *testing.T, binary, team string) (*instance, string) {
 	if err := os.WriteFile(tokenFile, []byte(pubToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	conf := fmt.Sprintf("[public]\nsuffix = %q\ntoken_file = \"cloudflare-token\"\ntunnel_id = %q\naccess_team = %q\naccess_aud = [%q]\nlisten = %q\n",
-		pubSuffix, pubTunnel, team, pubAUD, listen)
+	conf := fmt.Sprintf("[public]\nsuffix = %q\ntoken_file = \"cloudflare-token\"\ntunnel_id = %q\naccess_team = %q\naccess_aud = [%q]\nlisten = %q\n"+
+		"\n[public.audiences]\nwork = [%q]\npersonal = [%q]\n",
+		pubSuffix, pubTunnel, team, pubAUD, listen, workAUD, personalAUD)
 	in, err := startInstanceWith(binary, root, caDir, "", conf)
 	if err != nil {
 		t.Fatal(err)
