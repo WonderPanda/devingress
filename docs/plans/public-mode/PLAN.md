@@ -51,13 +51,13 @@ Why first: it is the whole user-visible feature, roughly the size of remote mode
 | #    | Criterion | Evidence | Agent can produce it unattended? |
 | ---- | --------- | -------- | -------------------------------- |
 | 1.1  | A `[[route]]` accepts `public = true`. The route file parses it, `devingress help routefile` documents it, and an unknown key still fails as today. | `internal/routefile` tests. `devingress help routefile` output in the PR. | yes |
-| 1.2  | `config.toml` accepts `[public]` with `suffix`, `dns_provider`, `token_file`, `cloudflared_config` and `listen` (decision 8). A non-loopback `listen`, a missing file or an unsupported provider is a load error naming the key. | `internal/config` tests | yes |
+| 1.2  | `config.toml` accepts `[public]` with the keys in decision 8. A non-loopback `listen`, a `tunnel_id` that is not a UUID, an empty `access_aud`, a missing token file or an unsupported provider is a load error naming the key. | `internal/config` tests | yes |
 | 1.3  | With `[public]` set, each `public = true` site renders a second site `http://<label>.<suffix>:<port>` bound to the `listen` address only, with the local site's upstream, retry, proxy and `caddy` body. Without `[public]`, or without `public = true`, output is byte-identical to today. | New golden `internal/render/testdata/public.Caddyfile`. Existing goldens unchanged. | yes |
-| 1.4  | A request to the public listener with `Host: <label>.<suffix>` reaches the route's upstream. An unknown `Host` gets 404 with a body naming no other route. A stopped upstream gets devingress's 502 text. | e2e test against an isolated serve with `[public]` on a free loopback port, with no `cloudflared` | yes |
-| 1.5  | Reconcile against a fake Cloudflare API: creates a proxied CNAME `<label>.<suffix>` → `<tunnel-id>.cfargotunnel.com` for each registered public site; deletes this tunnel's records whose site is gone; never updates or deletes a record with another target and logs the conflict; logs a failed API call once and retries; never includes the token in output. | `internal/public` (or equivalent) tests with a fake `HTTPClient` and table cases for each behaviour | yes |
-| 1.6  | Reconcile creates no record when the `cloudflared` config's catch-all rule lacks `originRequest.access.required: true` with `teamName` and `audTag`, and logs why. It deletes records it owns when enforcement disappears. | Tests with `cloudflared` config fixtures: enforced, missing, `required: false`, missing aud, unreadable file | yes |
-| 1.7  | `up`, `status` and `routes` show `(public https://<name>)`. `routes --json` has `public_url`. `up` warns per `public = true` host that gets no public name, with the reason (no `[public]`, no `domain`, multi-label, enforcement missing). | `cmd/devingress` tests, and CLI output in the PR | yes |
-| 1.8  | `doctor` reports each of these, with a fix line: the `cloudflared` config is readable; its tunnel ID; Access enforcement; the suffix is the zone apex; each public name resolves to Cloudflare; each public URL without cookies redirects to `<team>.cloudflareaccess.com` or answers 403; the tunnel is connected. | `internal/doctor` tests with injected resolver, dialer, HTTP client and fixtures | yes |
+| 1.4  | A request to the public listener with `Host: <label>.<suffix>` and a valid Access token reaches the route's upstream, including a route with a raw `caddy` body. With no token, an expired token, the wrong `aud`, the wrong `iss`, a bad signature, or an unreachable key set and nothing cached, it gets 403 and the upstream sees no request. An unknown `Host` gets 404 with a body naming no other route. A stopped upstream gets devingress's 502 text. | e2e test against an isolated serve with `[public]` on a free loopback port, a local fake key-set server and tokens signed by test keys; no `cloudflared` | yes |
+| 1.5  | Reconcile against a fake Cloudflare API: creates a proxied CNAME `<label>.<suffix>` → `<tunnel-id>.cfargotunnel.com` for each registered public site; deletes a record only when its name is in serve's created-records list and it still targets this tunnel, so a hand-made record to the same tunnel survives; never updates or deletes any other record and logs the conflict; logs a failed API call once and retries; never includes the token in output. | `internal/public` (or equivalent) tests with a fake `HTTPClient` and table cases for each behaviour | yes |
+| 1.6  | The created-records list survives a serve restart. A record deleted by hand is re-created, and a name removed from the list by hand is never deleted. | Tests with a scratch state dir and the fake API | yes |
+| 1.7  | `up`, `status` and `routes` show `(public https://<name>)`. `routes --json` has `public_url`. `up` warns per `public = true` host that gets no public name, with the reason (no `[public]`, no `domain`, multi-label). | `cmd/devingress` tests, and CLI output in the PR | yes |
+| 1.8  | `doctor` reports each of these, with a fix line: the Access key set is reachable; the suffix is the zone apex; each public name resolves to Cloudflare; each public URL without cookies redirects to `<team>.cloudflareaccess.com` or answers 403; when `cloudflared_metrics` is set, `cloudflared`'s `/ready` answers 200. | `internal/doctor` tests with injected resolver, dialer, HTTP client and fixtures | yes |
 | 1.9  | Two owners claiming the same public name fail `up` with both owners named, and the first keeps its routes. | e2e `TestConflict` extended, or a new test | yes |
 | 1.10 | The README gains a "Public mode" section (setup steps, Access and enforcement, the Vite `allowedHosts` note, `Cf-Connecting-IP`), and `plugins/devingress/skills/setup/SKILL.md` documents `public = true`. | Diff; `internal/routefile/skill_test.go` passes | yes |
 | 1.11 | Real end to end on the owner's machine. A real tunnel, Access app and `[public]` config; one `public = true` route. A phone off Wi-Fi and the tailnet gets the Access login, then the app after sign-in. `curl` without cookies gets a redirect or 403. After `devingress down`, the CNAME is gone from the zone within one reconcile. | Owner runs it after merge, from the PR's checklist | **no**: needs real credentials and a real tunnel |
@@ -68,16 +68,15 @@ Why first: it is the whole user-visible feature, roughly the size of remote mode
 - Reconcile test names with one line each.
 - A setup checklist the owner follows for 1.11.
 
-**Rollback:** remove `[public]` from `config.toml` and restart serve. The routes disappear at the next reconcile and the listener closes. Or revert the PR. Delete any leftover CNAMEs targeting the tunnel by hand.
+**Rollback:** remove `[public]` from `config.toml` and restart serve. The routes disappear at the next reconcile and the listener closes. Or revert the PR. Run `devingress down` for public routes first, or delete the CNAMEs in serve's created-records list by hand.
 
 ### Later (one line each, criteria written after ticket 1 lands)
 
 - `devingress share <host> --for <duration>`: time-boxed public routes (decision 7).
-- Optional: enforcement inside serve as well (decision 6's alternative), if the owner wants it.
 
 ## Stop and ask when
 
-- `cloudflared`'s `originRequest.access` does not reject a request without a valid token in a manual check. Decision 6 then needs the in-serve alternative.
+- Verifying the Access token cannot run before a raw `caddy` body without changing how existing sites render.
 - libdns cannot list, create or delete a CNAME the way decision 5 needs, and a direct API client would be required.
 - Any step would need the real token, a real Cloudflare call, `cloudflared`, `systemctl`, `sudo` or the real state dir.
 - Rendering public sites changes any existing golden Caddyfile.
@@ -85,4 +84,4 @@ Why first: it is the whole user-visible feature, roughly the size of remote mode
 
 ## Open questions
 
-- **Enforcement mechanism (decision 6):** `cloudflared` enforces Access, and serve refuses to publish DNS without it. Confirm, or ask for JWT verification inside serve as well. Owner decides; the plan builds the `cloudflared` route meanwhile.
+- **Access app shape (decision 6):** one wildcard app on `*.<suffix>`, or one app per public name. A wildcard at the zone apex puts sign-in in front of every other proxied first-level name in the zone. Owner decides; default is the wildcard.
