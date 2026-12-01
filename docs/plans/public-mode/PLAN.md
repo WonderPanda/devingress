@@ -84,4 +84,4 @@ Why first: it is the whole user-visible feature, roughly the size of remote mode
 
 ## Open questions
 
-- **Access app shape (decision 6):** one wildcard app on `*.<suffix>`, or one app per public name. A wildcard at the zone apex puts sign-in in front of every other proxied first-level name in the zone. Owner decides; default is the wildcard.
+- None. Decision 6's Access app shape is decided: one wildcard app.

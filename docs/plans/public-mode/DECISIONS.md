@@ -92,7 +92,7 @@ Names below use `example.dev` as the zone, `example` as the Cloudflare Access te
 
 **Alternative:** rely on `cloudflared`'s `originRequest.access` alone, with serve refusing to publish DNS unless the `cloudflared` config file enables it. Rejected: that file can differ from what `cloudflared` runs.
 
-**Access app shape: _Needs input_ (owner).** One app on `*.<suffix>` covers every public name with one audience tag, and no setup is needed per route. When the suffix is the zone apex, that app also puts sign-in in front of every other proxied first-level name in the zone. DNS-only records, such as remote mode's `*.machine.example.dev`, are unaffected. The other option is one app per public name, adding each tag to `access_aud`, which is a setup step per route. Default built meanwhile: one wildcard app.
+**Access app shape: _Decided_ (owner, at planning): one wildcard app on `*.<suffix>`.** One app on `*.<suffix>` covers every public name with one audience tag, and no setup is needed per route. When the suffix is the zone apex, that app also puts sign-in in front of every other proxied first-level name in the zone. DNS-only records, such as remote mode's `*.machine.example.dev`, are unaffected. Rejected alternative: one app per public name, adding each tag to `access_aud`, a setup step per route. The allow list is the owner's work email domain, by one-time code; it lives in Access, not in devingress.
 
 ## 7. A public route is public while it is registered: _Decided_ (owner, at planning)
 
