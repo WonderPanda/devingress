@@ -157,4 +157,4 @@ personal = ["<tag>"]            # public = "personal"
 
 **Why:** one audience per machine lets anyone allowed into one public route into all of them, so a route cannot be limited to a narrower group (only the owner) than the rest (coworkers).
 
-**Cost:** Cloudflare's edge still needs an Access application covering each hostname with the narrower policy (serve's check narrows, it cannot widen), and the tunnel's `audTag`, when set, must list every audience's tags. serve's DNS reconciler reads `[public.audiences]` at start, so changing it needs a serve restart for the records to follow.
+**Cost:** Cloudflare's edge still needs an Access application covering each hostname with the narrower policy (serve's check narrows, it cannot widen), and the tunnel's `audTag`, when set, must list every audience's tags. serve renders `config.toml` at each `up` or `down` and its DNS reconciler reads `[public.audiences]` at start, so changing audiences needs a serve restart for the Caddy sites and records to follow.

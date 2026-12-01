@@ -483,10 +483,11 @@ a coworker signed in for `access_aud` cannot open a `personal` route. A route
 naming an audience this machine's `config.toml` does not define fails `up`
 (nothing is registered), and one registered before its audience was removed
 gets no public site and no DNS record. `devingress doctor` lists each audience
-with the public names that use it. serve reads `[public.audiences]` for its DNS
-records when it starts, so restart serve after adding or removing an audience:
-until then, a new audience's routes get no DNS record, and a removed one's
-names keep theirs but answer 404.
+with the public names that use it. Restart serve after changing
+`[public.audiences]`: serve's Caddy config follows `config.toml` only at the next
+`up` or `down`, and its DNS records only when serve starts. Until then a new
+audience's routes get no DNS record, and a removed audience's routes keep
+serving its old tags (after the next `up` or `down`, they answer 404).
 
 A TOML key after the `[public.audiences]` header belongs to that table, so put
 it after every other `[public]` key.
