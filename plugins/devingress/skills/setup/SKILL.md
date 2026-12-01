@@ -117,4 +117,7 @@ or the root CA is missing, tell the user to run `devingress dns setup <domain>` 
   console or auth server the user did not ask to publish. Each public host must be one DNS label
   and `domain` must be set: `up` prints `(public https://<name>)` and warns about each public
   route that gets none. Dev servers that check `Host` must allow the public name: for Vite,
-  `server.allowedHosts: [".<suffix>"]`.
+  `server.allowedHosts: [".<suffix>"]`. `public = "<audience>"` instead limits the route to an
+  audience the user named under `[public.audiences]` in `config.toml` (`public = true` lets in
+  `access_aud`): use it only with a name the user gives, since `up` fails on a name the machine
+  does not define.

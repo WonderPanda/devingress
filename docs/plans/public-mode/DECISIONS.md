@@ -135,3 +135,26 @@ cloudflared_metrics = "127.0.0.1:20241"                 # optional: doctor asks 
 - **Output:** `up`, `status` and `routes` show `(public https://<name>)` next to the site, like `remoteNote`. `routes --json` gains `public_url`. `up` warns about each `public = true` host that gets no public name, and why.
 
 **Why:** same contract as remote twins, so the CLI stays consistent.
+
+## 10. Per-route Access audiences: `public = "<audience>"`: _Decided_ (owner, in #46)
+
+**Decision:** `config.toml` gains `[public.audiences]`, a table of audience name to AUD tags. A route's `public` takes `true` (as before) or an audience's name:
+
+```toml
+[public]
+# ...
+access_aud = ["<tag>"]          # public = true
+
+[public.audiences]
+personal = ["<tag>"]            # public = "personal"
+```
+
+- **Default:** `public = true` is `access_aud`, exactly as before; `access_aud` stays required. No name is reserved.
+- **State:** a site keeps `"public": true` and gains `"audience"` (omitted for `public = true`), so state files written before this load unchanged.
+- **Enforcement:** each public site's `devingress_access` line carries its own audience's tags, so a token for another audience gets 403 (decision 6 is unchanged).
+- **Undefined name:** with `[public]`, `up` fails before writing state when a route names an audience `config.toml` does not define. A site registered before its audience was removed gets no public name (`public.Name`), so render, the DNS reconciler and doctor all skip it: no public site, no CNAME. Without `[public]`, `public = "<name>"` warns like `public = true`.
+- **doctor:** one line per audience with the public names that use it; a Fail for a public site whose audience is undefined.
+
+**Why:** one audience per machine lets anyone allowed into one public route into all of them, so a route cannot be limited to a narrower group (only the owner) than the rest (coworkers).
+
+**Cost:** Cloudflare's edge still needs an Access application covering each hostname with the narrower policy (serve's check narrows, it cannot widen), and the tunnel's `audTag`, when set, must list every audience's tags. serve's DNS reconciler reads `[public.audiences]` at start, so changing it needs a serve restart for the records to follow.
