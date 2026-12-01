@@ -28,10 +28,16 @@ the route file format.
   :80/:443 on macOS (wildcard address, socket bound to lo0). `config.Render` routes loopback bind
   addresses through it on darwin.
 - `internal/config/`: host settings (`~/.config/devingress/config.toml`: `bind`, `http_port`,
-  `https_port`, `ca_root`, `dns_listen`, `[remote]`) and the XDG paths.
+  `https_port`, `ca_root`, `dns_listen`, `[remote]`, `[public]`) and the XDG paths.
 - `internal/remote/`: remote mode: the twin name of each site of a `remote = true` route file, the
   tailnet address (`tailscale0`, or `utun*` on macOS), the Cloudflare token file (format checked,
   never printed) and the updater serve runs to keep the `*.<suffix>` A record on that address.
+- `internal/public/`: public mode: the public name of each `public = true` route, the
+  `devingress_access` Caddy handler that answers 403 to a public request without a valid
+  Cloudflare Access token (ordered before every other directive), and the reconciler serve runs
+  to keep a proxied CNAME per public name pointed at the tunnel (`public-records.json` in the
+  state dir lists the ones it created). The e2e tests set its `accessURL` and `cloudflareAPI`
+  with `-ldflags -X` to point serve at local fakes.
 - `internal/probe/`: dials route upstreams in parallel (up, down or unknown) for `status` and
   `doctor`.
 - `internal/doctor/`: the read-only checks behind `devingress doctor`, each one a function taking
