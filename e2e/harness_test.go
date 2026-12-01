@@ -111,6 +111,7 @@ protocols = ["h1"]
 
 // instance is one isolated `devingress serve`.
 type instance struct {
+	bin       string // the binary it runs, serve and every subcommand
 	root      string
 	env       []string
 	httpPort  int
@@ -125,7 +126,12 @@ type instance struct {
 // leaves ca_root unset so Caddy mints its own root; dnsAddr == "" picks a free
 // port for dns_listen.
 func startInstance(root, caRoot, dnsAddr string) (*instance, error) {
-	in := &instance{root: root, log: &syncBuffer{}, exited: make(chan struct{})}
+	return startInstanceWith(bin, root, caRoot, dnsAddr, "")
+}
+
+// startInstanceWith is startInstance running binary, with extraConf appended to config.toml.
+func startInstanceWith(binary, root, caRoot, dnsAddr, extraConf string) (*instance, error) {
+	in := &instance{bin: binary, root: root, log: &syncBuffer{}, exited: make(chan struct{})}
 	var err error
 	if in.httpPort, err = freePort(); err != nil {
 		return nil, err
@@ -167,6 +173,7 @@ func startInstance(root, caRoot, dnsAddr string) (*instance, error) {
 	if caRoot != "" {
 		conf += fmt.Sprintf("ca_root = %q\n", caRoot)
 	}
+	conf += extraConf
 	confDir := filepath.Join(xdg["XDG_CONFIG_HOME"], "devingress")
 	if err := os.MkdirAll(confDir, 0o700); err != nil {
 		return nil, err
@@ -175,7 +182,7 @@ func startInstance(root, caRoot, dnsAddr string) (*instance, error) {
 		return nil, err
 	}
 
-	in.cmd = exec.Command(bin, "serve")
+	in.cmd = exec.Command(in.bin, "serve")
 	in.cmd.Env = in.env
 	in.cmd.Stdout, in.cmd.Stderr = in.log, in.log
 	in.cmd.SysProcAttr = serveProcAttr()
@@ -221,7 +228,7 @@ func (in *instance) stop() {
 
 // run runs a devingress subcommand in dir with the instance's env.
 func (in *instance) run(dir string, args ...string) (string, error) {
-	cmd := exec.Command(bin, args...)
+	cmd := exec.Command(in.bin, args...)
 	cmd.Dir, cmd.Env = dir, in.env
 	out, err := cmd.CombinedOutput()
 	return string(out), err
