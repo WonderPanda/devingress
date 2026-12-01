@@ -1,0 +1,18 @@
+# Public routes for three audiences: access_aud (public = true), personal, and removed, which
+# config.toml no longer defines.
+domain = "test"
+
+[[route]]
+host = "web-${slug}"
+to = "3000"
+public = true
+
+[[route]]
+host = "me-${slug}"
+to = "3001"
+public = "personal"
+
+[[route]]
+host = "old-${slug}"
+to = "3002"
+public = "removed"

@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -135,5 +136,28 @@ func TestPublicOffRendersNothing(t *testing.T) {
 	}
 	if strings.Contains(text, public.Directive) || strings.Contains(text, "http://web-") {
 		t.Errorf("public site rendered without [public]:\n%s", text)
+	}
+}
+
+// The adapted config gives each public site an Access check for its own audience, and none to a
+// site whose audience config.toml does not define.
+func TestPublicAudiencesAdapt(t *testing.T) {
+	aud := map[string][]string{}
+	for _, s := range adaptServers(t, audienceOptions(), audienceOwners(t)) {
+		if !slices.Contains(s.Listen, "127.0.0.1:8480") {
+			continue
+		}
+		for _, r := range s.Routes {
+			if len(r.Match) > 0 {
+				aud[r.Match[0].Host[0]] = r.Handle[0].Routes[0].Handle[0].AUD
+			}
+		}
+	}
+	want := map[string][]string{
+		"web-my-branch.example.dev": {"aud-tag-1", "aud-tag-2"},
+		"me-my-branch.example.dev":  {"aud-tag-3"},
+	}
+	if !maps.EqualFunc(aud, want, slices.Equal) {
+		t.Errorf("public sites' AUD = %q, want %q", aud, want)
 	}
 }

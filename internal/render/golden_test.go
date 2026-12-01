@@ -110,3 +110,35 @@ func TestGoldenPublic(t *testing.T) {
 	}
 	golden(t, "public.Caddyfile", text)
 }
+
+// audienceOwners loads testdata/audiences.toml: a public = true route, a public = "personal"
+// route, and one naming an audience config.toml does not define.
+func audienceOwners(t *testing.T) []routefile.Owner {
+	t.Helper()
+	abs, err := filepath.Abs("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := routefile.Load(abs, "audiences.toml", "my-branch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Dir = "/src/app"
+	return []routefile.Owner{o}
+}
+
+func audienceOptions() Options {
+	o := publicOptions()
+	o.Public.Audiences = map[string][]string{"personal": {"aud-tag-3"}, "work": {"aud-tag-4", "aud-tag-5"}}
+	return o
+}
+
+// Each public site's Access check carries its own audience's AUD tags, and a site naming an
+// undefined audience gets no public site.
+func TestGoldenPublicAudiences(t *testing.T) {
+	text, err := Caddyfile(audienceOptions(), audienceOwners(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "audiences.Caddyfile", text)
+}

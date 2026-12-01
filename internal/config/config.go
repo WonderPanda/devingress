@@ -4,12 +4,14 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,17 +42,20 @@ type Remote struct {
 	TokenFile   string `toml:"token_file"` // absolute once Load returns
 }
 
-// Public is config.toml's [public] section: serve public = true routes to the internet as
-// <label>.<Suffix>, through the Cloudflare Tunnel TunnelID, to viewers Cloudflare Access lets in.
+// Public is config.toml's [public] section: serve public routes to the internet as
+// <label>.<Suffix>, through the Cloudflare Tunnel TunnelID, to viewers Cloudflare Access lets in:
+// those with a token for AccessAUD on a public = true route, or for the AUD tags of the audience a
+// public = "<name>" route names in Audiences.
 type Public struct {
-	Suffix             string   `toml:"suffix"`
-	DNSProvider        string   `toml:"dns_provider"`
-	TokenFile          string   `toml:"token_file"` // absolute once Load returns
-	TunnelID           string   `toml:"tunnel_id"`
-	AccessTeam         string   `toml:"access_team"`
-	AccessAUD          []string `toml:"access_aud"`
-	Listen             string   `toml:"listen"`              // the plain-HTTP listener cloudflared forwards to
-	CloudflaredMetrics string   `toml:"cloudflared_metrics"` // "": doctor does not ask cloudflared /ready
+	Suffix             string              `toml:"suffix"`
+	DNSProvider        string              `toml:"dns_provider"`
+	TokenFile          string              `toml:"token_file"` // absolute once Load returns
+	TunnelID           string              `toml:"tunnel_id"`
+	AccessTeam         string              `toml:"access_team"`
+	AccessAUD          []string            `toml:"access_aud"`
+	Listen             string              `toml:"listen"`              // the plain-HTTP listener cloudflared forwards to
+	CloudflaredMetrics string              `toml:"cloudflared_metrics"` // "": doctor does not ask cloudflared /ready
+	Audiences          map[string][]string `toml:"audiences"`           // [public.audiences]: name -> AUD tags
 }
 
 // DefaultPublicListen is [public] listen when config.toml does not set it.
@@ -151,7 +156,8 @@ func (c Config) Render() render.Options {
 		o.Remote = &render.Remote{Suffix: c.Remote.Suffix, TokenFile: c.Remote.TokenFile}
 	}
 	if c.Public != nil {
-		o.Public = &render.Public{Suffix: c.Public.Suffix, Listen: c.Public.Listen, Team: c.Public.AccessTeam, AUD: c.Public.AccessAUD}
+		o.Public = &render.Public{Suffix: c.Public.Suffix, Listen: c.Public.Listen, Team: c.Public.AccessTeam, AUD: c.Public.AccessAUD,
+			Audiences: c.Public.Audiences}
 	}
 	return o
 }
@@ -170,6 +176,14 @@ func (c Config) PublicSuffix() string {
 		return ""
 	}
 	return c.Public.Suffix
+}
+
+// PublicAudiences is [public.audiences], or nil when public mode is off.
+func (c Config) PublicAudiences() map[string][]string {
+	if c.Public == nil {
+		return nil
+	}
+	return c.Public.Audiences
 }
 
 // Redact removes the Cloudflare tokens of [remote] and [public] from err's message. Caddy's
@@ -294,6 +308,19 @@ func (p *Public) check(dir string) error {
 	for _, a := range p.AccessAUD {
 		if !audRe.MatchString(a) {
 			return fmt.Errorf("access_aud %q is not an Application Audience (AUD) tag", a)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(p.Audiences)) {
+		if !labelRe.MatchString(name) {
+			return fmt.Errorf("audiences.%s: %q is not an audience name (lowercase letters, digits and inner hyphens)", name, name)
+		}
+		if len(p.Audiences[name]) == 0 {
+			return fmt.Errorf("audiences.%s is empty: give the Application Audience (AUD) tags of its Access application, e.g. %s = [\"<tag>\"]", name, name)
+		}
+		for _, a := range p.Audiences[name] {
+			if !audRe.MatchString(a) {
+				return fmt.Errorf("audiences.%s %q is not an Application Audience (AUD) tag", name, a)
+			}
 		}
 	}
 	if p.Listen == "" {

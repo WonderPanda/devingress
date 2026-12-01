@@ -25,14 +25,43 @@ type file struct {
 }
 
 type fileRoute struct {
-	Host      string   `toml:"host"`
-	To        string   `toml:"to"`
-	When      string   `toml:"when"`
-	Retry     string   `toml:"retry"`
-	Protocols []string `toml:"protocols"`
-	Proxy     string   `toml:"proxy"`
-	Caddy     string   `toml:"caddy"`
-	Public    bool     `toml:"public"`
+	Host      string      `toml:"host"`
+	To        string      `toml:"to"`
+	When      string      `toml:"when"`
+	Retry     string      `toml:"retry"`
+	Protocols []string    `toml:"protocols"`
+	Proxy     string      `toml:"proxy"`
+	Caddy     string      `toml:"caddy"`
+	Public    publicValue `toml:"public"`
+}
+
+// publicValue is [[route]] public: a boolean, or the name of an Access audience. Load checks it,
+// so its error can name the route's host.
+type publicValue struct{ v any }
+
+func (p *publicValue) UnmarshalTOML(v any) error {
+	p.v = v
+	return nil
+}
+
+// audienceRe is an audience name, as config.toml's [public.audiences] keys must be: lowercase
+// letters, digits and inner hyphens.
+var audienceRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// resolve is the site's Public and Audience: public = "<name>" is public, to that audience.
+func (p publicValue) resolve() (public bool, audience string, err error) {
+	switch v := p.v.(type) {
+	case nil:
+		return false, "", nil
+	case bool:
+		return v, "", nil
+	case string:
+		if !audienceRe.MatchString(v) {
+			return false, "", fmt.Errorf("%q is not an audience name (lowercase letters, digits and inner hyphens)", v)
+		}
+		return true, v, nil
+	}
+	return false, "", fmt.Errorf("must be true, false or the name of an audience in config.toml's [public.audiences], not %v", p.v)
 }
 
 type filePath struct {
@@ -49,9 +78,10 @@ type Site struct {
 	Upstream  string   `json:"upstream"`
 	Retry     string   `json:"retry,omitempty"`
 	Protocols []string `json:"protocols,omitempty"`
-	Proxy     string   `json:"proxy,omitempty"`  // raw directives inside reverse_proxy
-	Caddy     string   `json:"caddy,omitempty"`  // raw site body; replaces the generated one
-	Public    bool     `json:"public,omitempty"` // public = true: served to the internet on a machine with [public]
+	Proxy     string   `json:"proxy,omitempty"`    // raw directives inside reverse_proxy
+	Caddy     string   `json:"caddy,omitempty"`    // raw site body; replaces the generated one
+	Public    bool     `json:"public,omitempty"`   // public = true or "<audience>": served to the internet on a machine with [public]
+	Audience  string   `json:"audience,omitempty"` // public = "<audience>": the [public.audiences] name; "" is access_aud
 }
 
 // PathRoute is a prefix on the plain-HTTP listener, for containers that call
@@ -137,7 +167,12 @@ func Load(dir, name, slug string) (Owner, error) {
 		if err != nil {
 			return Owner{}, fmt.Errorf("%s (%s): caddy: %w", at, host, err)
 		}
-		o.Sites = append(o.Sites, Site{Host: host, Upstream: up, Retry: fr.Retry, Protocols: fr.Protocols, Proxy: proxy, Caddy: caddy, Public: fr.Public})
+		pub, audience, err := fr.Public.resolve()
+		if err != nil {
+			return Owner{}, fmt.Errorf("%s (%s): public: %w", at, host, err)
+		}
+		o.Sites = append(o.Sites, Site{Host: host, Upstream: up, Retry: fr.Retry, Protocols: fr.Protocols, Proxy: proxy, Caddy: caddy,
+			Public: pub, Audience: audience})
 	}
 
 	for i, fp := range f.Paths {

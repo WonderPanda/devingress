@@ -233,7 +233,7 @@ func Serve() error {
 			RecordsFile: filepath.Join(config.StateDir(), public.RecordsFile),
 			Names: func() ([]string, error) {
 				owners, err := store.List()
-				return public.Names(owners, cfg.Public.Suffix), err
+				return public.Names(owners, cfg.Public.Suffix, cfg.Public.Audiences), err
 			},
 			Logf: func(format string, args ...any) { logger.Printf("public: "+format, args...) },
 		}

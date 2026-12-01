@@ -148,13 +148,25 @@ func TestCheckSignIn(t *testing.T) {
 		got := checkSignIn(Deps{HTTPNoRedirect: func(r *http.Request) (*http.Response, error) {
 			asked = append(asked, r.URL.String()+" cookies="+r.Header.Get("Cookie"))
 			return do(r)
-		}}, "web.example.dev", "example")
+		}}, "web.example.dev", "example", "")
 		if got.Status != c.want || !strings.Contains(got.Message, c.msg) || (got.Status != OK && got.Fix == "") {
 			t.Errorf("%s: %+v, want %s with %q and a fix", c.name, got, c.want, c.msg)
 		}
 		if !slices.Equal(asked, []string{"https://web.example.dev/ cookies="}) {
 			t.Errorf("%s: asked %q", c.name, asked)
 		}
+	}
+}
+
+// The sign-in fix names the config.toml key the site's AUD tag goes in.
+func TestCheckSignInFixNamesAudience(t *testing.T) {
+	open := Deps{HTTPNoRedirect: answer(nil, 200, nil, "", nil)}
+	if got := checkSignIn(open, "web.example.dev", "example", ""); !strings.Contains(got.Fix, "*.example.dev") || !strings.HasSuffix(got.Fix, "to access_aud") {
+		t.Errorf("default audience: %+v", got)
+	}
+	if got := checkSignIn(open, "me.example.dev", "example", "personal"); !strings.Contains(got.Fix, "application for me.example.dev") ||
+		!strings.HasSuffix(got.Fix, "to personal under [public.audiences]") {
+		t.Errorf("named audience: %+v", got)
 	}
 }
 
@@ -219,6 +231,10 @@ tunnel_id = "6ff42ae2-765d-4adf-8112-31c55c1551ef"
 access_team = "example"
 access_aud = ["aud-tag-1"]
 cloudflared_metrics = "127.0.0.1:20241"
+
+[public.audiences]
+personal = ["aud-tag-2", "aud-tag-3"]
+spare = ["aud-tag-4"]
 `
 	if err := os.WriteFile(filepath.Join(confDir, "config.toml"), []byte(conf), 0o644); err != nil {
 		t.Fatal(err)
@@ -233,6 +249,8 @@ cloudflared_metrics = "127.0.0.1:20241"
 		{Host: "web.test", Upstream: "localhost:3000", Public: true},
 		{Host: "new.test", Upstream: "localhost:3001", Public: true},
 		{Host: "a.b.test", Upstream: "localhost:3002", Public: true},
+		{Host: "me.test", Upstream: "localhost:3003", Public: true, Audience: "personal"},
+		{Host: "gone.test", Upstream: "localhost:3004", Public: true, Audience: "removed"},
 	}})
 
 	var asked []string
@@ -269,11 +287,24 @@ cloudflared_metrics = "127.0.0.1:20241"
 	var got []string
 	for _, c := range checks {
 		got = append(got, string(c.Status)+" "+c.Check+" "+c.Subject)
+		switch c.Subject {
+		case "access_aud (default Access audience)", "personal (Access audience)", "spare (Access audience)", "gone.test":
+			got = append(got, c.Subject+": "+c.Message+" | "+c.Fix)
+		}
 	}
 	for _, want := range []string{
 		"fail public 127.0.0.1:8480 (public listen)",
 		"ok access https://example.cloudflareaccess.com/cdn-cgi/access/certs",
 		"ok public example.dev (public suffix)",
+		"ok access access_aud (default Access audience)",
+		"access_aud (default Access audience): access_aud holds 1 AUD tag(s); used by web.example.dev, new.example.dev | ",
+		"ok access personal (Access audience)",
+		"personal (Access audience): audiences.personal holds 2 AUD tag(s); used by me.example.dev | ",
+		"ok access spare (Access audience)",
+		"spare (Access audience): audiences.spare holds 1 AUD tag(s); no public route uses it | ",
+		"fail public gone.test",
+		`gone.test: no public URL: audience "removed" is not defined in config.toml's [public.audiences] | ` +
+			"define it under [public.audiences] in config.toml, or change the route's public value in devingress.toml of " + dir,
 		"ok public web.example.dev (public DNS)",
 		"ok public https://web.example.dev",
 		"fail public new.example.dev (public DNS)",

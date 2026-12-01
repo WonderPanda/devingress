@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -175,4 +176,93 @@ func TestPublicConflict(t *testing.T) {
 	if !slices.Contains(dirs, first) || slices.Contains(dirs, second) {
 		t.Errorf("registered dirs = %q, want only %s", dirs, first)
 	}
+}
+
+const audienceRoutes = `domain = "test"
+
+[[route]]
+host = "web-${slug}"
+to = "3000"
+public = true
+
+[[route]]
+host = "me-${slug}"
+to = "3001"
+public = "personal"
+`
+
+// public = "<audience>" serves the route to that audience only: up shows it, and the Caddyfile's
+// Access check for it carries that audience's tags.
+func TestPublicAudience(t *testing.T) {
+	conf := publicConfig + "\n[public.audiences]\npersonal = [\"aud-tag-2\"]\n"
+	dir := publicCheckout(t, publicMachine(t, conf), "app", audienceRoutes)
+	up := cli(t, "up", dir, "--slug", "x")
+	for _, want := range []string{
+		"  https://web-x.test -> localhost:3000  (public https://web-x.example.dev)\n",
+		"  https://me-x.test -> localhost:3001  (public https://me-x.example.dev, audience personal)\n",
+	} {
+		if !strings.Contains(up, want) {
+			t.Errorf("up missing %q:\n%s", want, up)
+		}
+	}
+	caddy := cli(t, "caddyfile")
+	for _, want := range []string{
+		"http://web-x.example.dev:8480 {\n\tbind 127.0.0.1\n\tdevingress_access example aud-tag-1\n",
+		"http://me-x.example.dev:8480 {\n\tbind 127.0.0.1\n\tdevingress_access example aud-tag-2\n",
+	} {
+		if !strings.Contains(caddy, want) {
+			t.Errorf("caddyfile missing %q:\n%s", want, caddy)
+		}
+	}
+}
+
+// A route naming an audience config.toml does not define fails up, naming host and audience, and
+// leaves the state dir as it was.
+func TestPublicAudienceUndefined(t *testing.T) {
+	root := publicMachine(t, publicConfig)
+	first := publicCheckout(t, root, "first", publicRoutes)
+	cli(t, "up", first, "--slug", "x")
+	stateDir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "devingress")
+	before := snapshot(t, stateDir)
+	if len(before) == 0 {
+		t.Fatal("first up wrote no state")
+	}
+
+	dir := publicCheckout(t, root, "app", audienceRoutes)
+	code, stdout, stderr := runCLI(t, "up", dir, "--slug", "x")
+	want := `route me-x.test: public = "personal" names an audience ` + filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "devingress", "config.toml") +
+		" does not define: define it under [public.audiences], or change the route's public value in devingress.toml"
+	if code != 1 || !strings.Contains(stderr, want) || stdout != "" {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", code, stdout, stderr, want)
+	}
+	if after := snapshot(t, stateDir); !maps.Equal(before, after) {
+		t.Errorf("state dir changed:\nbefore %q\nafter  %q", before, after)
+	}
+}
+
+// Without [public] there is nothing to check a name against: up warns, as for public = true.
+func TestPublicAudienceWithoutPublic(t *testing.T) {
+	dir := publicCheckout(t, publicMachine(t, ""), "app", audienceRoutes)
+	up := cli(t, "up", dir, "--slug", "x")
+	if want := "  warning: me-x.test gets no public URL: config.toml has no [public] section\n"; !strings.Contains(up, want) {
+		t.Errorf("up missing %q:\n%s", want, up)
+	}
+}
+
+// snapshot maps each file under dir to its contents.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		out[path] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,6 +107,44 @@ func TestLoadPublicErrors(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), fakeToken) {
 				t.Fatalf("error quotes the token: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadPublicAudiences(t *testing.T) {
+	_, home := isolateConfig(t, publicSection()+"\n[public.audiences]\nwork = [\"aud-tag-2\"]\npersonal = [\"aud-tag-3\", \"aud-tag-4\"]\n")
+	writeFile(t, filepath.Join(home, "cf-token"), fakeToken, 0o600)
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"work": {"aud-tag-2"}, "personal": {"aud-tag-3", "aud-tag-4"}}
+	if !maps.EqualFunc(c.Public.Audiences, want, slices.Equal) || !slices.Equal(c.Public.AccessAUD, []string{"aud-tag-1"}) {
+		t.Errorf("audiences = %q, access_aud = %q", c.Public.Audiences, c.Public.AccessAUD)
+	}
+	if r := c.Render().Public; !maps.EqualFunc(r.Audiences, want, slices.Equal) || !maps.EqualFunc(c.PublicAudiences(), want, slices.Equal) {
+		t.Errorf("render audiences = %q, PublicAudiences = %q", r.Audiences, c.PublicAudiences())
+	}
+}
+
+// Each [public.audiences] error names its key.
+func TestLoadPublicAudienceErrors(t *testing.T) {
+	for name, c := range map[string]struct{ audiences, want string }{
+		"bad name":         {`"bad name" = ["aud-tag-2"]`, `[public]: audiences.bad name: "bad name" is not an audience name`},
+		"uppercase":        {`Work = ["aud-tag-2"]`, `[public]: audiences.Work: "Work" is not an audience name`},
+		"empty list":       {`personal = []`, `[public]: audiences.personal is empty`},
+		"bad tag":          {`work = ["x y"]`, `[public]: audiences.work "x y" is not an Application Audience (AUD) tag`},
+		"one bad of 2":     {`work = ["aud-tag-2", ""]`, `[public]: audiences.work "" is not an Application Audience (AUD) tag`},
+		"not an array":     {`work = "aud-tag-2"`, `audiences`},
+		"key after header": {`access_aud = ["aud-tag-2"]`, `[public]: audiences.access_aud`}, // a key after the header is an audience
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, home := isolateConfig(t, publicSection()+"\n[public.audiences]\n"+c.audiences+"\n")
+			writeFile(t, filepath.Join(home, "cf-token"), fakeToken, 0o600)
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want one containing %q", err, c.want)
 			}
 		})
 	}
