@@ -2,6 +2,8 @@
 // read-only: it may dial serve and the registered upstreams, but it never
 // writes state or config, never loads config into a running serve, and runs
 // no external command except, in remote mode, "tailscale serve status --json".
+// In public mode it reads the Access key set and requests each public URL
+// without cookies.
 package doctor
 
 import (
@@ -74,6 +76,10 @@ type Deps struct {
 	HTTPDo               func(*http.Request) (*http.Response, error)
 	Now                  func() time.Time
 	Label                func() string // a random DNS label, for names no route claims
+
+	// Public mode only.
+	LookupNS       func(name string) ([]*net.NS, error)
+	HTTPNoRedirect func(*http.Request) (*http.Response, error) // HTTPDo, but a redirect is the answer
 }
 
 // DefaultDeps reach the real network, filesystem and this machine's
@@ -109,6 +115,13 @@ func DefaultDeps() Deps {
 		HTTPDo:               (&http.Client{Timeout: 10 * time.Second}).Do,
 		Now:                  time.Now,
 		Label:                randomLabel,
+		LookupNS: func(name string) ([]*net.NS, error) {
+			return net.DefaultResolver.LookupNS(context.Background(), name)
+		},
+		HTTPNoRedirect: (&http.Client{
+			Timeout:       10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}).Do,
 	}
 }
 
@@ -149,6 +162,9 @@ func Run(deps Deps) []Check {
 	}
 	if cfg.Remote != nil {
 		checks = append(checks, checkRemote(deps, cfg, owners)...)
+	}
+	if cfg.Public != nil {
+		checks = append(checks, checkPublic(deps, cfg, owners)...)
 	}
 
 	checks = append(checks, checkService(deps)...)
