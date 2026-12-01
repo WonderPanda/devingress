@@ -414,9 +414,11 @@ within seconds of each `up` or `down`, and every 3 minutes, which re-creates a
 record deleted by hand. It lists each name it creates in
 `$XDG_STATE_HOME/devingress/public-records.json`, and deletes a record only
 when its name is in that list and it still targets this tunnel. It never
-changes or deletes any other record: a name that already has one, even a
-hand-made route to the same tunnel, is logged as a conflict (`public:` lines
-of serve's log) and left alone. API failures are logged once and retried.
+changes or deletes any other record. A name that already has a record serve
+did not create is left alone: one targeting another tunnel or address is
+logged as a conflict, and a hand-made CNAME to this tunnel
+(`cloudflared tunnel route dns`) is used as it is and never deleted (`public:`
+lines of serve's log). API failures are logged once and retried.
 
 **Enforcement fails closed.** serve itself verifies every public request's
 Access token (`Cf-Access-Jwt-Assertion`: an RS256 signature by a key from

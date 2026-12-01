@@ -85,10 +85,20 @@ func TestCheckApex(t *testing.T) {
 		{"below apex", ns(nil, &net.DNSError{Err: "no such host", Name: "pub.example.dev", IsNotFound: true}), Warn, "Advanced Certificate Manager"},
 		{"lookup fails", ns(nil, &net.DNSError{Err: "i/o timeout", IsTimeout: true}), Warn, "cannot look up its NS records"},
 	} {
-		got := checkApex(c.deps, "example.dev")
+		got := checkApex(c.deps, "example.dev", nil)
 		if got.Status != c.want || !strings.Contains(got.Message, c.msg) || (got.Status != OK && got.Fix == "") {
 			t.Errorf("%s: %+v, want %s with %q and a fix", c.name, got, c.want, c.msg)
 		}
+	}
+}
+
+// A suffix that "devingress dns setup" routes to serve's DNS listener is not asked: the answer
+// would come from serve, not public DNS.
+func TestCheckApexRoutedLocally(t *testing.T) {
+	deps := Deps{LookupNS: func(string) ([]*net.NS, error) { t.Error("asked for NS records"); return nil, nil }}
+	got := checkApex(deps, "example.dev", map[string]string{"example.dev": "/etc/resolver/example.dev"})
+	if got.Status != Warn || !strings.Contains(got.Message, "/etc/resolver/example.dev routes example.dev to serve's DNS listener") {
+		t.Errorf("%+v", got)
 	}
 }
 

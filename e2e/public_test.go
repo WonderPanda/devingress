@@ -180,6 +180,20 @@ to = %[2]q
 		t.Errorf("after down: %d, %v; want 404", status, err)
 	}
 
+	// A route file whose domain is the suffix: the public name is also the local host, and both
+	// serve, the local one over HTTPS with the local CA, the public one on the public listener.
+	same := checkout(t, in, "same", fmt.Sprintf("domain = %q\n\n[[route]]\nhost = \"web-${slug}\"\nto = %q\npublic = true\n", pubSuffix, upPort))
+	if out := up(t, in, same); !strings.Contains(out, "  https://web-same."+pubSuffix+" -> localhost:"+upPort+"  (public https://web-same."+pubSuffix+")\n") {
+		t.Errorf("up:\n%s", out)
+	}
+	in.waitServes(t, pool(t, filepath.Join(caDir, "rootCA.pem")), "web-same."+pubSuffix)
+	if status, _, body, err := get(listen, "web-same."+pubSuffix, good); err != nil || status != 200 || body != hello {
+		t.Errorf("public site of a route whose domain is the suffix: %d %q, %v", status, body, err)
+	}
+	if status, _, _, err := get(listen, "web-same."+pubSuffix, ""); err != nil || status != 403 {
+		t.Errorf("same, no token: %d, %v; want 403", status, err)
+	}
+
 	// Fail closed: a team whose key set does not answer, with nothing cached, lets nothing in.
 	down, downListen := startPublic(t, publicBin, "down")
 	ddir := checkout(t, down, "pubdown", fmt.Sprintf("domain = %q\n\n[[route]]\nhost = \"web-${slug}\"\nto = %q\npublic = true\n", domain, upPort))
@@ -209,7 +223,12 @@ func startPublic(t *testing.T, binary, team string) (*instance, string) {
 		t.Fatal(err)
 	}
 	listen := fmt.Sprintf("127.0.0.1:%d", port)
-	root := filepath.Join(t.TempDir(), "p")
+	// Short root: the admin socket path must fit in 103 bytes on macOS.
+	root, err := os.MkdirTemp("", "dp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
 	tokenFile := filepath.Join(root, "config", "devingress", "cloudflare-token")
 	if err := os.MkdirAll(filepath.Dir(tokenFile), 0o700); err != nil {
 		t.Fatal(err)

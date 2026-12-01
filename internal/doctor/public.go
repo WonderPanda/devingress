@@ -44,8 +44,8 @@ func isCloudflare(ip net.IP) bool {
 // readiness when cloudflared_metrics is set, and the public = true hosts that get no public name.
 func checkPublic(deps Deps, cfg config.Config, owners []routefile.Owner) []Check {
 	p := cfg.Public
-	out := []Check{checkPublicListener(deps, p.Listen), checkAccessKeys(deps, p.AccessTeam), checkApex(deps, p.Suffix)}
 	routed := routedDomains(deps)
+	out := []Check{checkPublicListener(deps, p.Listen), checkAccessKeys(deps, p.AccessTeam), checkApex(deps, p.Suffix, routed)}
 	for _, o := range owners {
 		if _, err := os.Stat(o.Dir); err != nil {
 			continue // covered by the owners check
@@ -101,8 +101,16 @@ func checkAccessKeys(deps Deps, team string) Check {
 // checkApex warns when the suffix is not a zone apex (it has no NS records): Cloudflare's
 // Universal SSL certificate covers the apex and its first-level names only, so
 // <label>.<suffix> would need Advanced Certificate Manager.
-func checkApex(deps Deps, suffix string) Check {
+func checkApex(deps Deps, suffix string, routed map[string]string) Check {
 	subject := suffix + " (public suffix)"
+	for d := suffix; d != ""; {
+		if p, ok := routed[d]; ok {
+			return Check{Check: "public", Subject: subject, Status: Warn,
+				Message: fmt.Sprintf("not checked: %s routes %s to serve's DNS listener, so this machine cannot see its public NS records", p, d),
+				Fix:     "from another network: dig NS " + suffix + " (want Cloudflare's name servers)"}
+		}
+		_, d, _ = strings.Cut(d, ".")
+	}
 	ns, err := deps.LookupNS(suffix)
 	var dnsErr *net.DNSError
 	switch {
@@ -115,7 +123,7 @@ func checkApex(deps Deps, suffix string) Check {
 	return Check{Check: "public", Subject: subject, Status: Warn,
 		Message: "has no NS records, so it is not a zone apex: Cloudflare's Universal SSL certificate covers a zone and " +
 			"its first-level names, so <label>." + suffix + " needs Advanced Certificate Manager",
-		Fix: "set suffix in [public] to the zone itself (e.g. example.dev)"}
+		Fix: "set suffix in [public] to the Cloudflare zone itself, the name its NS records are on (dig NS <name>)"}
 }
 
 // checkPublicDNS checks that name resolves to Cloudflare's proxy, as the proxied CNAME serve keeps
