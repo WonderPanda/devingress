@@ -21,19 +21,9 @@ type DNSProvider interface {
 // suffix, creating it when it is missing. It touches no other record: libdns's SetRecords looks
 // the record up by type and name and updates only that one.
 func SetWildcard(ctx context.Context, p DNSProvider, suffix string, ip netip.Addr) error {
-	zones, err := p.ListZones(ctx)
+	zone, err := Zone(ctx, p, suffix)
 	if err != nil {
-		return fmt.Errorf("list zones: %w", err)
-	}
-	zone := ""
-	for _, z := range zones {
-		name := strings.TrimSuffix(z.Name, ".")
-		if (suffix == name || strings.HasSuffix(suffix, "."+name)) && len(name) > len(zone) {
-			zone = name
-		}
-	}
-	if zone == "" {
-		return fmt.Errorf("no Cloudflare zone the token can read holds %s (it needs Zone:Read and DNS:Edit on that zone)", suffix)
+		return err
 	}
 	name := "*"
 	if suffix != zone {
@@ -43,6 +33,25 @@ func SetWildcard(ctx context.Context, p DNSProvider, suffix string, ip netip.Add
 		return fmt.Errorf("set %s.%s A %s: %w", name, zone, ip, err)
 	}
 	return nil
+}
+
+// Zone is the name, without a trailing dot, of the most specific zone p lists that holds suffix.
+func Zone(ctx context.Context, p libdns.ZoneLister, suffix string) (string, error) {
+	zones, err := p.ListZones(ctx)
+	if err != nil {
+		return "", fmt.Errorf("list zones: %w", err)
+	}
+	zone := ""
+	for _, z := range zones {
+		name := strings.TrimSuffix(z.Name, ".")
+		if (suffix == name || strings.HasSuffix(suffix, "."+name)) && len(name) > len(zone) {
+			zone = name
+		}
+	}
+	if zone == "" {
+		return "", fmt.Errorf("no Cloudflare zone the token can read holds %s (it needs Zone:Read and DNS:Edit on that zone)", suffix)
+	}
+	return zone, nil
 }
 
 // Updater keeps *.<Suffix> pointed at this machine's tailnet address while serve runs: at start,
