@@ -16,7 +16,7 @@
 - **Anyone else:** without signing in, a request gets the Access login or a 403.
 - **Down:** `devingress down` removes the DNS record within one reconcile.
 
-**Agreed:** pending, by the owner (see [Open questions](#open-questions)).
+**Agreed:** 2026-12-01, by the owner.
 
 **Decision log:** [DECISIONS.md](DECISIONS.md)
 
