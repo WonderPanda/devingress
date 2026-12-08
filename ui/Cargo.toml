@@ -1,0 +1,10 @@
+[package]
+name = "devingress-ui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui-kit = "0.13.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"

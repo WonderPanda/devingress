@@ -1,0 +1,45 @@
+name: UI
+
+# The GPUI desktop window in ui/: Rust, its toolchain pinned by ui/rust-toolchain.toml. Runs only
+# when ui/ or this workflow changes.
+on:
+  pull_request:
+    paths: ["ui/**", ".github/workflows/ui.yml"]
+  push:
+    branches: [main]
+    paths: ["ui/**", ".github/workflows/ui.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+
+      # The libraries the binary links: xkbcommon for the keyboard, xcb for X11.
+      - name: system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-xkb-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ui
+
+      - name: cargo fmt
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --locked -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked

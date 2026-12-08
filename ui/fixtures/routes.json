@@ -1,0 +1,69 @@
+[
+  {
+    "kind": "site",
+    "url": "https://api.myapp.test",
+    "host": "api.myapp.test",
+    "upstream": "127.0.0.1:8080",
+    "retry": "5s",
+    "protocols": [],
+    "dir": "/home/dev/code/myapp",
+    "file": "/home/dev/code/myapp/devingress.toml",
+    "slug": "main",
+    "gone": false,
+    "remote_url": "https://api.laptop.example.dev",
+    "public_url": ""
+  },
+  {
+    "kind": "site",
+    "url": "https://docs.myapp.test",
+    "host": "docs.myapp.test",
+    "upstream": "127.0.0.1:4000",
+    "retry": "",
+    "protocols": [],
+    "dir": "/home/dev/code/myapp",
+    "name": "docs",
+    "file": "/home/dev/code/myapp/docs/devingress.toml",
+    "slug": "main",
+    "gone": false,
+    "remote_url": "https://docs.laptop.example.dev",
+    "public_url": "https://docs.example.com"
+  },
+  {
+    "kind": "site",
+    "url": "https://old.scratch.test",
+    "host": "old.scratch.test",
+    "upstream": "127.0.0.1:3001",
+    "retry": "",
+    "protocols": [],
+    "dir": "/home/dev/code/scratch",
+    "file": "/home/dev/code/scratch/devingress.toml",
+    "slug": "scratch",
+    "gone": true,
+    "remote_url": "",
+    "public_url": ""
+  },
+  {
+    "kind": "site",
+    "url": "https://web.myapp.test",
+    "host": "web.myapp.test",
+    "upstream": "127.0.0.1:5173",
+    "retry": "5s",
+    "protocols": ["h1", "h2"],
+    "dir": "/home/dev/code/myapp",
+    "file": "/home/dev/code/myapp/devingress.toml",
+    "slug": "main",
+    "gone": false,
+    "remote_url": "",
+    "public_url": ""
+  },
+  {
+    "kind": "path",
+    "prefix": "/healthz",
+    "upstream": "127.0.0.1:9090",
+    "strip": false,
+    "dir": "/home/dev/code/myapp",
+    "file": "/home/dev/code/myapp/devingress.toml",
+    "slug": "main",
+    "gone": false
+  }
+]
