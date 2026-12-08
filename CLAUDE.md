@@ -46,6 +46,10 @@ the route file format.
   `setup` skill teaches agents in other projects to write and register a `devingress.toml`.
   `internal/routefile/skill_test.go` loads every `toml` block in its `SKILL.md` and checks the
   manifests point at each other.
+- `ui/`: `devingress-ui`, a separate Rust binary (GPUI through GPUI Kit) that shows the routes
+  `devingress routes --json` prints, searchable and filtered by reach. It changes nothing, is not
+  part of the goreleaser release, and its toolchain is pinned by `ui/rust-toolchain.toml`.
+  `ui/README.md` covers running it.
 
 ## Commands
 
@@ -58,10 +62,12 @@ go vet -tags e2e ./...
 gofmt -l .               # must print nothing; `gofmt -w .` fixes it
 claude plugin validate .   # when claude is installed; the only warning is the missing version
 claude plugin validate plugins/devingress
+(cd ui && cargo fmt --check && cargo clippy --locked -- -D warnings && cargo test --locked)
 ```
 
 Before opening a PR, `go build ./...`, `go test ./...`, `go test -tags e2e ./e2e/...`, `go vet ./...`
-(also with `-tags e2e`) and `gofmt -l .` all pass.
+(also with `-tags e2e`) and `gofmt -l .` all pass, and so do the `ui/` cargo commands when `ui/`
+changed.
 
 ## Hard rules
 
@@ -98,7 +104,8 @@ Commits and PR titles use conventional prefixes (`feat:`, `fix:`, `docs:`, `chor
 with `gh pr create`; its body says what changed and why. CI (`.github/workflows/ci.yml`) runs
 `go build`, `go vet`, `gofmt -l` and `go test` on every PR and on pushes to `main`, plus separate
 jobs that run the e2e tests, `go build`/`go vet`/`go test` and the e2e tests on `macos-latest`, and a
-`goreleaser release --snapshot --clean` build.
+`goreleaser release --snapshot --clean` build. `.github/workflows/ui.yml` runs the `ui/` cargo
+commands on Linux when `ui/` or that workflow changes.
 
 ## Releases
 
